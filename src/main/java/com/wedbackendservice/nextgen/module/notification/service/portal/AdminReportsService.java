@@ -41,6 +41,25 @@ public class AdminReportsService {
   private final ProductVariantRepository productVariantRepository;
   private final ProductRepository productRepository;
 
+  private boolean matchesCategory(Product product, Long categoryId) {
+    if (categoryId == null) {
+      return true;
+    }
+    if (product == null || product.getCategory() == null) {
+      return false;
+    }
+    Category cur = product.getCategory();
+    int depth = 0;
+    while (cur != null && depth < 10) {
+      if (categoryId.equals(cur.getCategoryId())) {
+        return true;
+      }
+      cur = cur.getParent();
+      depth++;
+    }
+    return false;
+  }
+
   /**
    * BÁO CÁO 1: Danh sách Top 10 sản phẩm/biến thể bán chạy nhất và mang lại doanh thu cao nhất
    *
@@ -48,10 +67,11 @@ public class AdminReportsService {
    * @param scope "VARIANT" (theo biến thể SKU) hoặc "PRODUCT" (theo sản phẩm cha)
    * @param limit Số lượng kết quả lấy (mặc định 10)
    * @param timeRange "ALL", "MONTH" (30 ngày gần nhất), "7DAYS" (7 ngày gần nhất)
+   * @param categoryId ID danh mục (tùy chọn)
    */
   @Transactional(readOnly = true)
   public List<TopSellingItemResponse> getTopSelling(
-      String metric, String scope, int limit, String timeRange) {
+      String metric, String scope, int limit, String timeRange, Long categoryId) {
     securityHelper.authenticateStaffOrAdmin();
 
     int maxLimit = (limit <= 0 || limit > 50) ? 10 : limit;
@@ -76,7 +96,14 @@ public class AdminReportsService {
 
     Set<Long> validOrderIds =
         validOrders.stream().map(Order::getOrderId).collect(Collectors.toSet());
-    List<OrderItem> allItems = orderItemRepository.findByOrderIdIn(validOrderIds);
+    List<OrderItem> allItems =
+        orderItemRepository.findByOrderIdIn(validOrderIds).stream()
+            .filter(
+                item ->
+                    matchesCategory(
+                        item.getVariant() != null ? item.getVariant().getProduct() : null,
+                        categoryId))
+            .toList();
 
     // 2. Tải toàn bộ kho để hiển thị tồn kho hiện tại
     Map<Long, Inventory> inventoryMap =
@@ -300,7 +327,12 @@ public class AdminReportsService {
    */
   @Transactional(readOnly = true)
   public SlowMovingReportResponse getSlowMoving(
-      Integer minDays, Integer maxUnitsSold, String keyword, String severity, String sortBy) {
+      Integer minDays,
+      Integer maxUnitsSold,
+      String keyword,
+      String severity,
+      String sortBy,
+      Long categoryId) {
     securityHelper.authenticateStaffOrAdmin();
 
     int thresholdDays = minDays != null && minDays > 0 ? minDays : 30;
@@ -336,6 +368,9 @@ public class AdminReportsService {
       if (onHand <= 0) continue; // Chỉ phân tích sản phẩm còn tồn kho
 
       Product product = variant.getProduct();
+      if (!matchesCategory(product, categoryId)) {
+        continue;
+      }
       Long vId = variant.getVariantId();
       long unitsSold = variantSoldMap.getOrDefault(vId, 0L);
 
@@ -705,54 +740,119 @@ public class AdminReportsService {
             .map(Map.Entry::getValue)
             .toList();
 
-    // 3. Phân bổ Doanh thu theo Danh mục (Category)
+    // 3. Phân bổ Doanh thu thực nhận (finalTotal của từng đơn) theo Danh mục & Thương hiệu
+    // Đảm bảo tổng các danh mục / thương hiệu khớp 100% với totalRevenue (đã tính giảm giá voucher & phí ship)
+    Map<Long, List<OrderItem>> itemsByOrderId =
+        allItems.stream()
+            .filter(it -> it.getOrder() != null && it.getOrder().getOrderId() != null)
+            .collect(Collectors.groupingBy(it -> it.getOrder().getOrderId()));
+
     Map<String, CategoryRevAgg> catMap = new HashMap<>();
-    // 4. Phân bổ Doanh thu theo Thương hiệu (Brand)
     Map<String, BrandRevAgg> brandMap = new HashMap<>();
 
-    for (OrderItem item : allItems) {
-      ProductVariant variant = item.getVariant();
-      Product prod = variant != null ? variant.getProduct() : null;
+    for (Order order : validOrders) {
+      BigDecimal orderFinal =
+          order.getFinalTotal() != null ? order.getFinalTotal() : BigDecimal.ZERO;
+      List<OrderItem> orderItems = itemsByOrderId.getOrDefault(order.getOrderId(), List.of());
+      if (orderItems.isEmpty()) {
+        continue;
+      }
 
-      BigDecimal lineRev =
-          item.getLineTotal() != null
-              ? item.getLineTotal()
-              : (item.getTotalPrice() != null ? item.getTotalPrice() : BigDecimal.ZERO);
-      int qty = item.getQuantity() != null ? item.getQuantity() : 1;
+      BigDecimal orderLineSum =
+          orderItems.stream()
+              .map(
+                  it ->
+                      it.getLineTotal() != null
+                          ? it.getLineTotal()
+                          : (it.getTotalPrice() != null ? it.getTotalPrice() : BigDecimal.ZERO))
+              .reduce(BigDecimal.ZERO, BigDecimal::add);
 
-      // Danh mục gốc
-      String resolvedCatName = "Khác";
-      Long resolvedCatId = 0L;
-      if (prod != null && prod.getCategory() != null) {
-        Category rootCat = prod.getCategory();
-        int depth = 0;
-        while (rootCat.getParent() != null && depth < 10) {
-          rootCat = rootCat.getParent();
-          depth++;
+      BigDecimal allocatedSoFar = BigDecimal.ZERO;
+      for (int idx = 0; idx < orderItems.size(); idx++) {
+        OrderItem item = orderItems.get(idx);
+        ProductVariant variant = item.getVariant();
+        Product prod = variant != null ? variant.getProduct() : null;
+
+        BigDecimal rawLine =
+            item.getLineTotal() != null
+                ? item.getLineTotal()
+                : (item.getTotalPrice() != null ? item.getTotalPrice() : BigDecimal.ZERO);
+        int qty = item.getQuantity() != null ? item.getQuantity() : 1;
+
+        BigDecimal allocatedRev;
+        if (idx == orderItems.size() - 1) {
+          allocatedRev = orderFinal.subtract(allocatedSoFar);
+        } else if (orderLineSum.compareTo(BigDecimal.ZERO) > 0) {
+          allocatedRev =
+              orderFinal
+                  .multiply(rawLine)
+                  .divide(orderLineSum, 0, RoundingMode.HALF_UP);
+        } else {
+          allocatedRev =
+              orderFinal.divide(BigDecimal.valueOf(orderItems.size()), 0, RoundingMode.HALF_UP);
         }
-        resolvedCatName = rootCat.getCategoryName();
-        resolvedCatId = rootCat.getCategoryId();
+        allocatedSoFar = allocatedSoFar.add(allocatedRev);
+
+        // Danh mục gốc
+        String resolvedCatName = "Khác";
+        Long resolvedCatId = 0L;
+        if (prod != null && prod.getCategory() != null) {
+          Category rootCat = prod.getCategory();
+          int depth = 0;
+          while (rootCat.getParent() != null && depth < 10) {
+            rootCat = rootCat.getParent();
+            depth++;
+          }
+          resolvedCatName = rootCat.getCategoryName();
+          resolvedCatId = rootCat.getCategoryId();
+        }
+        final String catName = resolvedCatName;
+        final Long catId = resolvedCatId;
+
+        CategoryRevAgg cAgg = catMap.computeIfAbsent(catName, k -> new CategoryRevAgg(catId, k));
+        cAgg.revenue = cAgg.revenue.add(allocatedRev);
+        cAgg.unitsSold += qty;
+
+        // Thương hiệu
+        String resolvedBName = "Khác";
+        Long resolvedBId = 0L;
+        if (prod != null && prod.getBrand() != null) {
+          resolvedBName = prod.getBrand().getBrandName();
+          resolvedBId = prod.getBrand().getBrandId();
+        }
+        final String bName = resolvedBName;
+        final Long bId = resolvedBId;
+
+        BrandRevAgg bAgg = brandMap.computeIfAbsent(bName, k -> new BrandRevAgg(bId, k));
+        bAgg.revenue = bAgg.revenue.add(allocatedRev);
+        bAgg.unitsSold += qty;
       }
-      final String catName = resolvedCatName;
-      final Long catId = resolvedCatId;
+    }
 
-      CategoryRevAgg cAgg = catMap.computeIfAbsent(catName, k -> new CategoryRevAgg(catId, k));
-      cAgg.revenue = cAgg.revenue.add(lineRev);
-      cAgg.unitsSold += qty;
-
-      // Thương hiệu
-      String resolvedBName = "Khác";
-      Long resolvedBId = 0L;
-      if (prod != null && prod.getBrand() != null) {
-        resolvedBName = prod.getBrand().getBrandName();
-        resolvedBId = prod.getBrand().getBrandId();
+    // Tính tăng trưởng doanh thu tháng này so với tháng trước từ dữ liệu thực
+    LocalDateTime prevMonthDt = now.minusMonths(1);
+    BigDecimal currentMonthRev = BigDecimal.ZERO;
+    BigDecimal prevMonthRev = BigDecimal.ZERO;
+    for (Order o : validOrders) {
+      LocalDateTime dt = o.getCreatedAt();
+      if (dt == null) continue;
+      BigDecimal rev = o.getFinalTotal() != null ? o.getFinalTotal() : BigDecimal.ZERO;
+      if (dt.getYear() == now.getYear() && dt.getMonth() == now.getMonth()) {
+        currentMonthRev = currentMonthRev.add(rev);
+      } else if (dt.getYear() == prevMonthDt.getYear()
+          && dt.getMonth() == prevMonthDt.getMonth()) {
+        prevMonthRev = prevMonthRev.add(rev);
       }
-      final String bName = resolvedBName;
-      final Long bId = resolvedBId;
-
-      BrandRevAgg bAgg = brandMap.computeIfAbsent(bName, k -> new BrandRevAgg(bId, k));
-      bAgg.revenue = bAgg.revenue.add(lineRev);
-      bAgg.unitsSold += qty;
+    }
+    Double momGrowth = null;
+    if (prevMonthRev.compareTo(BigDecimal.ZERO) > 0) {
+      double pct =
+          currentMonthRev
+              .subtract(prevMonthRev)
+              .doubleValue()
+              / prevMonthRev.doubleValue()
+              * 100.0;
+      momGrowth = Math.round(pct * 10.0) / 10.0;
     }
 
     BigDecimal totalCatRev =
@@ -802,6 +902,7 @@ public class AdminReportsService {
         .totalRevenue(totalRevenue)
         .totalOrders(totalOrders)
         .averageOrderValue(avgOrderValue)
+        .monthOverMonthGrowthPercent(momGrowth)
         .timeline(timelineList)
         .byCategory(categoryBreakdowns)
         .byBrand(brandBreakdowns)

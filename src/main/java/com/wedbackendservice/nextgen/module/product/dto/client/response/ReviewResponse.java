@@ -20,6 +20,7 @@ public class ReviewResponse {
   String productName;
   String variantName;
   String customerName;
+  String customerPhone;
   Integer rating;
   String comment;
 

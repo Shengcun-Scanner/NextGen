@@ -17,6 +17,7 @@ public class RevenueAnalyticsResponse {
   BigDecimal totalRevenue;
   Long totalOrders;
   BigDecimal averageOrderValue;
+  Double monthOverMonthGrowthPercent;
   List<RevenueTimelinePoint> timeline;
   List<RevenueCategoryBreakdown> byCategory;
   List<RevenueBrandBreakdown> byBrand;
