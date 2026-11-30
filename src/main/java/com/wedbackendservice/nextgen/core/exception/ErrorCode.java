@@ -203,7 +203,7 @@ public enum ErrorCode {
   // Nhóm 11: Đổi trả & Biên bản hoàn kho
   RETURN_PERIOD_EXPIRED(
       1101,
-      "Đơn hàng đã hoàn thành quá 30 ngày (Chính sách đổi trả áp dụng trong vòng 30 ngày kể từ ngày nhận hàng)!",
+      "Đơn hàng đã hoàn thành quá 7 ngày (Chính sách đổi trả áp dụng trong vòng 7 ngày kể từ ngày nhận hàng)!",
       HttpStatus.BAD_REQUEST),
   DUPLICATE_RETURN_REQUEST(
       1102, "Đơn hàng này đã có yêu cầu đổi trả đang trong quá trình xử lý!", HttpStatus.CONFLICT),

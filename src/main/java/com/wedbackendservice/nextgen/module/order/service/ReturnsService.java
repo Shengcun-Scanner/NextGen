@@ -107,12 +107,12 @@ public class ReturnsService {
       throw new AppException(ErrorCode.RETURN_ORDER_NOT_COMPLETED);
     }
 
-    // 3. Thời gian kể từ completed_at đến hiện tại <= 30 ngày
+    // 3. Thời gian kể từ completed_at đến hiện tại <= 7 ngày
     LocalDateTime completedAt = order.getCompletedAt();
     if (completedAt == null) {
       completedAt = order.getUpdatedAt();
     }
-    if (completedAt == null || completedAt.isBefore(LocalDateTime.now().minusDays(30))) {
+    if (completedAt == null || completedAt.isBefore(LocalDateTime.now().minusDays(7))) {
       throw new AppException(ErrorCode.RETURN_PERIOD_EXPIRED);
     }
 
