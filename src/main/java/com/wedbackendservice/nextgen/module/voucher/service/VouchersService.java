@@ -99,6 +99,7 @@ public class VouchersService {
    * API 6.6: [POST] /api/v1/vouchers/apply — Kiểm tra hợp lệ và tính mức giảm voucher
    * (Authenticated)
    */
+  @Transactional(readOnly = true)
   public ApplyVoucherResponse applyVoucher(ApplyVoucherRequest request) {
     securityHelper.getCurrentUser();
 
@@ -125,7 +126,7 @@ public class VouchersService {
           "Mã giảm giá '" + code + "' chưa đến thời gian có hiệu lực!");
     }
 
-    if (voucher.getEndDate() != null && now.isAfter(voucher.getEndDate())) {
+    if (voucher.getEndDate() != null && !now.isBefore(voucher.getEndDate())) {
       throw new AppException(
           ErrorCode.ERR_VOUCHER_EXPIRED, "Mã giảm giá '" + code + "' đã hết hạn sử dụng!");
     }

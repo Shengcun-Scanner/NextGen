@@ -16,6 +16,9 @@ import lombok.experimental.FieldDefaults;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 public class CreateVoucherRequest {
   @NotBlank(message = "Mã voucher không được để trống")
+  @jakarta.validation.constraints.Size(
+      max = 15,
+      message = "Mã voucher không được vượt quá 15 ký tự")
   String code;
 
   @NotBlank(message = "Loại giảm giá (discountType) không được để trống (FIXED hoặc PERCENT)")
