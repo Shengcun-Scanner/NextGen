@@ -35,9 +35,10 @@ public class AdminReportsController {
       @RequestParam(defaultValue = "REVENUE") String metric,
       @RequestParam(defaultValue = "VARIANT") String scope,
       @RequestParam(defaultValue = "10") int limit,
-      @RequestParam(defaultValue = "ALL") String timeRange) {
+      @RequestParam(defaultValue = "ALL") String timeRange,
+      @RequestParam(required = false) Long categoryId) {
     List<TopSellingItemResponse> result =
-        reportsService.getTopSelling(metric, scope, limit, timeRange);
+        reportsService.getTopSelling(metric, scope, limit, timeRange, categoryId);
     return ApiResponse.ok("Lấy báo cáo Top sản phẩm bán chạy thành công", result);
   }
 
@@ -58,9 +59,10 @@ public class AdminReportsController {
       @RequestParam(defaultValue = "2") Integer maxUnitsSold,
       @RequestParam(required = false) String keyword,
       @RequestParam(defaultValue = "ALL") String severity,
-      @RequestParam(defaultValue = "CAPITAL") String sortBy) {
+      @RequestParam(defaultValue = "CAPITAL") String sortBy,
+      @RequestParam(required = false) Long categoryId) {
     SlowMovingReportResponse result =
-        reportsService.getSlowMoving(minDays, maxUnitsSold, keyword, severity, sortBy);
+        reportsService.getSlowMoving(minDays, maxUnitsSold, keyword, severity, sortBy, categoryId);
     return ApiResponse.ok(
         "Lấy danh sách sản phẩm bán chậm và đề xuất chính sách xả kho thành công", result);
   }
