@@ -22,7 +22,7 @@ public interface VoucherRepository
   @Query(
       "SELECT v FROM Voucher v WHERE v.isActive = true "
           + "AND (v.startDate IS NULL OR v.startDate <= :now) "
-          + "AND (v.endDate IS NULL OR v.endDate >= :now) "
+          + "AND (v.endDate IS NULL OR v.endDate > :now) "
           + "AND (v.usageLimit IS NULL OR v.usedCount < v.usageLimit)")
   List<Voucher> findValidVouchers(@Param("now") LocalDateTime now);
 
