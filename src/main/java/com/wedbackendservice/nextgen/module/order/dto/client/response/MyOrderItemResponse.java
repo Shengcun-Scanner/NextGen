@@ -18,6 +18,7 @@ public class MyOrderItemResponse {
   String recipientName;
   String recipientPhone;
   String shippingAddress;
+  String note;
   BigDecimal subtotal;
   BigDecimal voucherDiscount;
   BigDecimal shippingFee;

@@ -120,6 +120,7 @@ public class OrdersQueryService {
                       .recipientName(order.getRecipientName())
                       .recipientPhone(order.getRecipientPhone())
                       .shippingAddress(order.getShippingAddress())
+                      .note(order.getNote())
                       .subtotal(order.getSubtotal())
                       .voucherDiscount(order.getVoucherDiscount())
                       .shippingFee(
@@ -208,6 +209,7 @@ public class OrdersQueryService {
         .recipientName(order.getRecipientName())
         .recipientPhone(order.getRecipientPhone())
         .shippingAddress(order.getShippingAddress())
+        .note(order.getNote())
         .paymentMethod(order.getPaymentMethod())
         .paymentStatus(detailPaymentStatus)
         .subtotal(order.getSubtotal())
@@ -305,6 +307,7 @@ public class OrdersQueryService {
                       .recipientName(order.getRecipientName())
                       .recipientPhone(order.getRecipientPhone())
                       .shippingAddress(order.getShippingAddress())
+                      .note(order.getNote())
                       .paymentMethod(order.getPaymentMethod())
                       .paymentStatus(adminPayStatus)
                       .subtotal(order.getSubtotal())

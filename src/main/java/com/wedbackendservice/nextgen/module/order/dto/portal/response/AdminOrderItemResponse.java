@@ -19,6 +19,7 @@ public class AdminOrderItemResponse {
   String recipientName;
   String recipientPhone;
   String shippingAddress;
+  String note;
   String paymentMethod;
   String paymentStatus;
   BigDecimal subtotal;
