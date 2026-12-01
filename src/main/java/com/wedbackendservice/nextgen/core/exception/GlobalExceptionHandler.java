@@ -1,22 +1,39 @@
 package com.wedbackendservice.nextgen.core.exception;
 
 import com.wedbackendservice.nextgen.core.dto.ApiResponse;
+import jakarta.servlet.http.HttpServletResponse;
 import java.time.Instant;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
+import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 
 @ControllerAdvice
 @Slf4j
 public class GlobalExceptionHandler {
 
+  @ExceptionHandler({AsyncRequestNotUsableException.class, AsyncRequestTimeoutException.class})
+  public void handleAsyncDisconnectOrTimeout(Exception exception) {
+    log.debug("[SSE/Async] Client disconnected or timed out: {}", exception.getMessage());
+  }
+
   @ExceptionHandler(value = Exception.class)
-  public ResponseEntity<ApiResponse<Void>> handleRuntimeException(Exception exception) {
+  public ResponseEntity<ApiResponse<Void>> handleRuntimeException(
+      Exception exception, HttpServletResponse response) {
+    if (response != null
+        && (response.isCommitted()
+            || (response.getContentType() != null
+                && response.getContentType().contains(MediaType.TEXT_EVENT_STREAM_VALUE)))) {
+      log.debug("[SSE/Committed] Ignoring exception on committed/SSE stream: {}", exception.getMessage());
+      return null;
+    }
     log.error("Internal Server Error: ", exception);
     ErrorCode errorCode = ErrorCode.UNCATEGORIZE_EXCEPTION;
     return ResponseEntity.status(errorCode.getHttpStatus())

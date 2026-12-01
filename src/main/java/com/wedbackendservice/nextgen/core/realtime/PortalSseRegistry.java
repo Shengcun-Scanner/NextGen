@@ -65,10 +65,7 @@ public class PortalSseRegistry {
                 .data(event));
       } catch (Exception ex) {
         emitters.remove(emitter);
-        try {
-          emitter.completeWithError(ex);
-        } catch (Exception ignored) {
-        }
+        log.debug("[SSE] Client disconnected during broadcast: {}", ex.getMessage());
       }
     }
   }
@@ -83,6 +80,7 @@ public class PortalSseRegistry {
         emitter.send(SseEmitter.event().comment("heartbeat"));
       } catch (Exception ex) {
         emitters.remove(emitter);
+        log.debug("[SSE] Client disconnected during heartbeat: {}", ex.getMessage());
       }
     }
   }
