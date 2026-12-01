@@ -5,7 +5,9 @@ import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
+import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.inventory.service.InventoryService;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
 import com.wedbackendservice.nextgen.module.order.enums.OrderStatus;
@@ -23,12 +25,15 @@ import com.wedbackendservice.nextgen.module.payment.repository.PaymentRepository
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
 import java.math.BigDecimal;
+import java.time.Clock;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -49,6 +54,12 @@ public class PaymentService {
   private final InventoryService inventoryService;
   private final OutboxService outboxService;
   private final OrderStateService orderStateService;
+
+  @Autowired(required = false)
+  private Clock clock;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   /**
    * API 10.1: tạo thanh toán QR mô phỏng (chỉ dành cho BANK_TRANSFER). COD tuyệt đối không hiển thị
@@ -84,6 +95,20 @@ public class PaymentService {
       throw new AppException(
           ErrorCode.ERR_ORDER_PROCESSING,
           "Đơn hàng đang được kiểm tra tồn kho, vui lòng thử lại sau giây lát.");
+    }
+
+    int expireMins = Math.max(bankTransferConfig.getExpireMinutes(), 1);
+    LocalDateTime now = LocalDateTime.now(clock != null ? clock : Clock.systemDefaultZone());
+    LocalDateTime deadline =
+        order.getCreatedAt() != null
+            ? order.getCreatedAt().plusMinutes(expireMins)
+            : now.plusMinutes(expireMins);
+    if (order.getCreatedAt() != null
+        && OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())
+        && !PaymentStatus.CUSTOMER_NOTIFIED.name().equalsIgnoreCase(order.getPaymentStatus())
+        && !now.isBefore(deadline)) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST, "Mã QR đã hết thời hạn thanh toán. Vui lòng đặt đơn mới.");
     }
 
     BigDecimal amount =
@@ -125,6 +150,7 @@ public class PaymentService {
           ErrorCode.INVALID_REQUEST,
           "Chưa cấu hình tài khoản nhận chuyển khoản (payment.bank-transfer).");
     }
+    long remainingSeconds = Math.max(0L, ChronoUnit.SECONDS.between(now, deadline));
     builder
         .bankName(bankTransferConfig.getBankName())
         .bankAccountNumber(bankTransferConfig.getAccountNumber())
@@ -132,8 +158,10 @@ public class PaymentService {
         .bankBranch(bankTransferConfig.getBranch())
         .transferContent(bankTransferConfig.buildTransferContent(payment.getTransactionRef()))
         .qrContent(bankTransferConfig.buildQrContent(payment.getTransactionRef()))
-        .expiresAt(
-            LocalDateTime.now().plusMinutes(Math.max(bankTransferConfig.getExpireMinutes(), 1)))
+        .expiresAt(deadline)
+        .paymentDeadline(DateTimeUtil.formatIsoInstant(deadline))
+        .remainingSeconds(remainingSeconds)
+        .serverTime(DateTimeUtil.formatIsoInstant(now))
         .message("Quét mã QR hoặc chuyển khoản đúng nội dung để thanh toán.");
 
     return builder.build();
@@ -184,7 +212,16 @@ public class PaymentService {
           ErrorCode.INVALID_REQUEST, "Đơn hàng đã bị hủy hoặc hết hạn, không thể thanh toán.");
     }
 
-    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime now = LocalDateTime.now(clock != null ? clock : Clock.systemDefaultZone());
+    int expireMins = Math.max(bankTransferConfig.getExpireMinutes(), 1);
+    if (order.getCreatedAt() != null
+        && OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())
+        && !PaymentStatus.CUSTOMER_NOTIFIED.name().equalsIgnoreCase(order.getPaymentStatus())
+        && !now.isBefore(order.getCreatedAt().plusMinutes(expireMins))) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST, "Mã QR đã hết thời hạn thanh toán, không thể xác nhận giao dịch.");
+    }
+
     payment.setStatus(PaymentStatus.SUCCESS.name());
     payment.setPaidAt(now);
     paymentRepository.save(payment);
@@ -217,6 +254,14 @@ public class PaymentService {
         "PaymentSucceeded",
         KafkaTopics.PAYMENT_EVENTS,
         payload);
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "PAYMENT_SUCCEEDED",
+          order.getOrderCode(),
+          "Đơn #" + order.getOrderCode() + " đã thanh toán QR thành công");
+    }
 
     return SimulateCallbackResponse.builder()
         .paymentId(payment.getPaymentId())

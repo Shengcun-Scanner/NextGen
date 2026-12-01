@@ -31,5 +31,8 @@ public class PaymentIntentResponse {
 
   String message;
   LocalDateTime expiresAt;
+  String paymentDeadline;
+  Long remainingSeconds;
+  String serverTime;
   LocalDateTime createdAt;
 }

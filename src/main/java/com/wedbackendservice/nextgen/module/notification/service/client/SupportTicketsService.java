@@ -3,6 +3,7 @@ package com.wedbackendservice.nextgen.module.notification.service.client;
 import com.wedbackendservice.nextgen.core.dto.PageResponse;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.module.notification.dto.client.request.SupportTicketCreateRequest;
 import com.wedbackendservice.nextgen.module.notification.dto.client.response.SupportTicketResponse;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -41,6 +43,9 @@ public class SupportTicketsService {
   private final SecurityHelper securityHelper;
   private final SupportTicketMapper supportTicketMapper;
 
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
+
   /** API 12.4: gửi phiếu hỗ trợ. */
   @Transactional
   public SupportTicketResponse createTicket(SupportTicketCreateRequest request) {
@@ -54,7 +59,15 @@ public class SupportTicketsService {
             .priority(normalizePriority(request.getPriority()))
             .status(TicketStatus.OPEN.name())
             .build();
-    return supportTicketMapper.toResponse(supportTicketRepository.save(ticket));
+    SupportTicket savedTicket = supportTicketRepository.save(ticket);
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "REVIEWS",
+          "TICKET_CREATED",
+          String.valueOf(savedTicket.getTicketId()),
+          "Có yêu cầu hỗ trợ mới: " + savedTicket.getSubject());
+    }
+    return supportTicketMapper.toResponse(savedTicket);
   }
 
   /** Lấy danh sách phiếu hỗ trợ của khách hàng hiện tại hoặc theo targetUserId. */

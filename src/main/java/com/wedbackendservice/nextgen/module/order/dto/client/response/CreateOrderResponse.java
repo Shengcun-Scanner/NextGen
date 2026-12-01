@@ -21,5 +21,7 @@ public class CreateOrderResponse {
   String paymentMethod;
   String paymentStatus;
   Integer itemsCount;
+  String paymentDeadline;
+  Long remainingSeconds;
   String createdAt;
 }

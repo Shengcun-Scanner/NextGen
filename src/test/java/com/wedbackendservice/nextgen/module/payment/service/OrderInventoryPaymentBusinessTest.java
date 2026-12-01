@@ -1610,4 +1610,52 @@ public class OrderInventoryPaymentBusinessTest {
               assertThat(ae.getMessage()).contains("chưa có giá hợp lệ");
             });
   }
+
+  // =========================================================================
+  // CASE 36: Trả về remainingSeconds & paymentDeadline chuẩn Server và tự hủy khi quá hạn
+  // =========================================================================
+  @Test
+  @DisplayName("Case 36: getOrderDetail trả remainingSeconds theo giờ Server và từ chối notify-payment nếu quá hạn")
+  void testQrTiming_serverAuthoritativeRemainingSeconds_andRejectsExpiredNotify() {
+    when(securityHelper.getCurrentUser()).thenReturn(customer);
+
+    LocalDateTime tenMinutesAgo = LocalDateTime.now().minusMinutes(10);
+    Order activeQrOrder =
+        Order.builder()
+            .orderId(9901L)
+            .orderCode("DH9901")
+            .user(customer)
+            .status("PENDING_PAYMENT")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .createdAt(tenMinutesAgo)
+            .finalAmount(BigDecimal.valueOf(10000000))
+            .build();
+    when(orderRepository.findByOrderCode("DH9901")).thenReturn(Optional.of(activeQrOrder));
+    when(orderItemRepository.findByOrderId(9901L)).thenReturn(Collections.emptyList());
+    when(orderStatusHistoryRepository.findByOrder_OrderIdOrderByCreatedAtDesc(9901L))
+        .thenReturn(Collections.emptyList());
+
+    var detail = ordersService.getOrderDetail("DH9901");
+    assertThat(detail.getPaymentDeadline()).isNotBlank();
+    assertThat(detail.getRemainingSeconds()).isBetween(1180L, 1210L);
+
+    // Nếu đơn đã tạo quá 31 phút, chặn customerNotifyPayment trên Server
+    Order expiredQrOrder =
+        Order.builder()
+            .orderId(9902L)
+            .orderCode("DH9902")
+            .user(customer)
+            .status("PENDING_PAYMENT")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .createdAt(LocalDateTime.now().minusMinutes(31))
+            .build();
+    when(orderRepository.findByIdForUpdate(9902L)).thenReturn(Optional.of(expiredQrOrder));
+
+    assertThatThrownBy(() -> ordersService.customerNotifyPayment(9902L, "Tôi đã chuyển"))
+        .isInstanceOf(AppException.class)
+        .satisfies(
+            e -> assertThat(((AppException) e).getErrorCode()).isEqualTo(ErrorCode.INVALID_REQUEST));
+  }
 }

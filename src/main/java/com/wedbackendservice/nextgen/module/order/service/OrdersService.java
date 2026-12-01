@@ -42,6 +42,9 @@ public class OrdersService {
 
   /** API 8.3: [GET] /api/v1/orders/{orderCode} — Chi tiết đơn hàng theo mã #DH-XXXX */
   public OrderDetailResponse getOrderDetail(String orderCode) {
+    if (orderCancellationService != null) {
+      orderCancellationService.expireOrderIfOverdue(orderCode);
+    }
     return ordersQueryService.getOrderDetail(orderCode);
   }
 

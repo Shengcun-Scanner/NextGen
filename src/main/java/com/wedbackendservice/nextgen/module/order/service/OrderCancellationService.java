@@ -4,6 +4,7 @@ import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.order.dto.client.request.BankInfoRequest;
@@ -28,6 +29,7 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -49,7 +51,10 @@ public class OrderCancellationService {
   private final OutboxService outboxService;
   private final Clock clock;
 
-  @Value("${order.payment.expire-minutes:30}")
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
+
+  @Value("${payment.bank-transfer.expire-minutes:30}")
   private int paymentExpireMinutes = 30;
 
   @Transactional
@@ -167,6 +172,16 @@ public class OrderCancellationService {
         KafkaTopics.ORDER_CANCELLED,
         cancelPayload);
 
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          needRefund ? "ORDER_CANCELLED_REFUND" : "ORDER_CANCELLED",
+          order.getOrderCode(),
+          needRefund
+              ? "Đơn #" + order.getOrderCode() + " đã hủy và đang chờ hoàn tiền"
+              : "Đơn #" + order.getOrderCode() + " vừa được hủy");
+    }
+
     return CancelOrderResponse.builder()
         .orderCode(order.getOrderCode())
         .status(OrderStatus.CANCELLED.name())
@@ -202,5 +217,13 @@ public class OrderCancellationService {
       }
     }
     return successCount;
+  }
+
+  public boolean expireOrderIfOverdue(String orderCode) {
+    if (orderExpirationService == null) {
+      return false;
+    }
+    int expireMins = paymentExpireMinutes > 0 ? paymentExpireMinutes : 30;
+    return orderExpirationService.expireIfOverdueByCode(orderCode, expireMins);
   }
 }

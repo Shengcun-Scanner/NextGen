@@ -5,6 +5,7 @@ import com.wedbackendservice.nextgen.core.event.saga.OrderCreatedEvent;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.security.TokenRedisService;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
@@ -60,6 +61,9 @@ public class OrderCreationService {
 
   @Autowired(required = false)
   private TransactionTemplate transactionTemplate;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   @Value("${payment.bank-transfer.expire-minutes:30}")
   private int paymentExpireMinutes = 30;
@@ -141,6 +145,13 @@ public class OrderCreationService {
       }
 
       afterOrderCommitted(finalRedisKey, result.savedOrder());
+      if (portalEventPublisher != null && result.savedOrder() != null) {
+        portalEventPublisher.publish(
+            "ORDERS",
+            "ORDER_CREATED",
+            result.savedOrder().getOrderCode(),
+            "Đơn hàng mới #" + result.savedOrder().getOrderCode() + " vừa được tạo");
+      }
       return result.response();
     } catch (Exception ex) {
       if (finalRedisKey != null) {
@@ -372,6 +383,17 @@ public class OrderCreationService {
   }
 
   private CreateOrderResponse toCreateOrderResponse(Order order, int itemsCount) {
+    String paymentDeadline = null;
+    Long remainingSeconds = null;
+    if (OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())
+        && PaymentMethod.BANK_TRANSFER.name().equalsIgnoreCase(order.getPaymentMethod())) {
+      int mins = paymentExpireMinutes > 0 ? paymentExpireMinutes : 30;
+      LocalDateTime created = order.getCreatedAt() != null ? order.getCreatedAt() : LocalDateTime.now(clock);
+      LocalDateTime deadline = created.plusMinutes(mins);
+      LocalDateTime now = LocalDateTime.now(clock);
+      paymentDeadline = DateTimeUtil.formatIsoInstant(deadline);
+      remainingSeconds = Math.max(0L, java.time.temporal.ChronoUnit.SECONDS.between(now, deadline));
+    }
     return CreateOrderResponse.builder()
         .orderId(order.getOrderId())
         .orderCode(order.getOrderCode())
@@ -383,6 +405,8 @@ public class OrderCreationService {
         .paymentMethod(order.getPaymentMethod())
         .paymentStatus(order.getPaymentStatus())
         .itemsCount(itemsCount)
+        .paymentDeadline(paymentDeadline)
+        .remainingSeconds(remainingSeconds)
         .createdAt(DateTimeUtil.formatIsoInstant(order.getCreatedAt()))
         .build();
   }

@@ -28,10 +28,15 @@ import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.LocalDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -53,6 +58,12 @@ public class OrdersQueryService {
   private final ShipmentPort shipmentPort;
   private final ReturnRequestRepository returnRequestRepository;
   private final OrderMapper orderMapper;
+
+  @Value("${payment.bank-transfer.expire-minutes:30}")
+  private int paymentExpireMinutes = 30;
+
+  @Autowired(required = false)
+  private Clock clock;
 
   @Transactional(readOnly = true)
   public PageResponse<MyOrderItemResponse> getMyOrders(int page, int size, String status) {
@@ -112,6 +123,7 @@ public class OrdersQueryService {
                   ShipmentInfoDto shipment = myShipmentMap.get(order.getOrderId());
                   ReturnRequest latestReturn = myReturnMap.get(order.getOrderId());
                   String payStatus = resolveDisplayPaymentStatus(order);
+                  PaymentTiming timing = resolvePaymentTiming(order);
 
                   return MyOrderItemResponse.builder()
                       .orderId(order.getOrderId())
@@ -128,6 +140,8 @@ public class OrdersQueryService {
                       .totalAmount(order.getFinalTotal())
                       .paymentMethod(order.getPaymentMethod())
                       .paymentStatus(payStatus)
+                      .paymentDeadline(timing.paymentDeadline())
+                      .remainingSeconds(timing.remainingSeconds())
                       .carrier(shipment != null ? shipment.getCarrierName() : null)
                       .trackingCode(shipment != null ? shipment.getTrackingNumber() : null)
                       .cancelReason(order.getCancelReason())
@@ -206,6 +220,7 @@ public class OrdersQueryService {
             : null;
 
     String detailPaymentStatus = resolveDisplayPaymentStatus(order);
+    PaymentTiming timing = resolvePaymentTiming(order);
 
     return OrderDetailResponse.builder()
         .orderId(order.getOrderId())
@@ -217,6 +232,8 @@ public class OrdersQueryService {
         .note(order.getNote())
         .paymentMethod(order.getPaymentMethod())
         .paymentStatus(detailPaymentStatus)
+        .paymentDeadline(timing.paymentDeadline())
+        .remainingSeconds(timing.remainingSeconds())
         .subtotal(order.getSubtotal())
         .voucherDiscount(order.getVoucherDiscount())
         .shippingFee(order.getShippingFee() != null ? order.getShippingFee() : BigDecimal.ZERO)
@@ -409,5 +426,26 @@ public class OrdersQueryService {
       return "PAID";
     }
     return currentPayStatus != null ? currentPayStatus : PaymentStatus.UNPAID.name();
+  }
+
+  private record PaymentTiming(String paymentDeadline, Long remainingSeconds) {}
+
+  private PaymentTiming resolvePaymentTiming(Order order) {
+    if (order == null
+        || !OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())
+        || order.getCreatedAt() == null) {
+      return new PaymentTiming(null, null);
+    }
+    String payStatus = order.getPaymentStatus();
+    if ("PAID".equalsIgnoreCase(payStatus)
+        || PaymentStatus.SUCCESS.name().equalsIgnoreCase(payStatus)
+        || PaymentStatus.CUSTOMER_NOTIFIED.name().equalsIgnoreCase(payStatus)) {
+      return new PaymentTiming(null, null);
+    }
+    int mins = paymentExpireMinutes > 0 ? paymentExpireMinutes : 30;
+    LocalDateTime deadline = order.getCreatedAt().plusMinutes(mins);
+    LocalDateTime now = LocalDateTime.now(clock != null ? clock : Clock.systemDefaultZone());
+    long remaining = Math.max(0L, ChronoUnit.SECONDS.between(now, deadline));
+    return new PaymentTiming(DateTimeUtil.formatIsoInstant(deadline), remaining);
   }
 }

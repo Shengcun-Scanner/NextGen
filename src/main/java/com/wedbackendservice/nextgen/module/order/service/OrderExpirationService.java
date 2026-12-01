@@ -2,6 +2,7 @@ package com.wedbackendservice.nextgen.module.order.service;
 
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.module.inventory.service.InventoryService;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
 import com.wedbackendservice.nextgen.module.order.entity.OrderStatusHistory;
@@ -18,6 +19,7 @@ import java.util.Map;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +36,9 @@ public class OrderExpirationService {
   private final InventoryService inventoryService;
   private final OutboxService outboxService;
   private final Clock clock;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   /**
    * Hủy một đơn hàng hết hạn thanh toán trong một Database Transaction độc lập. Đảm bảo một đơn lỗi
@@ -117,6 +122,44 @@ public class OrderExpirationService {
         KafkaTopics.ORDER_CANCELLED,
         expPayload);
 
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "ORDER_EXPIRED",
+          order.getOrderCode(),
+          "Đơn #" + order.getOrderCode() + " quá hạn QR đã tự động hủy");
+    }
+
     return true;
+  }
+
+  /**
+   * Kiểm tra và hủy ngay một đơn hàng chờ thanh toán QR nếu đã quá hạn theo đồng hồ Server.
+   * Chỉ hủy khi đúng ở trạng thái PENDING_PAYMENT và chưa thanh toán / chưa báo chuyển khoản.
+   */
+  @Transactional(propagation = Propagation.REQUIRES_NEW)
+  public boolean expireIfOverdueByCode(String orderCode, int expireMins) {
+    if (orderCode == null || orderCode.isBlank()) {
+      return false;
+    }
+    Order order = orderRepository.findByOrderCode(orderCode.trim()).orElse(null);
+    if (order == null
+        || !OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())
+        || order.getCreatedAt() == null) {
+      return false;
+    }
+    String payStatus = order.getPaymentStatus();
+    if ("PAID".equalsIgnoreCase(payStatus)
+        || PaymentStatus.SUCCESS.name().equalsIgnoreCase(payStatus)
+        || PaymentStatus.CUSTOMER_NOTIFIED.name().equalsIgnoreCase(payStatus)) {
+      return false;
+    }
+    int safeMins = expireMins > 0 ? expireMins : 30;
+    LocalDateTime deadline = order.getCreatedAt().plusMinutes(safeMins);
+    LocalDateTime now = LocalDateTime.now(clock);
+    if (now.isBefore(deadline)) {
+      return false;
+    }
+    return cancelSingleExpiredOrder(order.getOrderId(), safeMins);
   }
 }

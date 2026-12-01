@@ -2,6 +2,7 @@ package com.wedbackendservice.nextgen.module.order.service;
 
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.module.order.dto.client.response.OrderDetailResponse;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
@@ -16,6 +17,7 @@ import java.time.Clock;
 import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -32,6 +34,9 @@ public class OrderReturnService {
   private final OrderStateService orderStateService;
   private final OrdersQueryService ordersQueryService;
   private final Clock clock;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   @Transactional
   public OrderDetailResponse receiveReturnOrder(Long orderId, String note) {
@@ -92,6 +97,14 @@ public class OrderReturnService {
     paymentPort.updatePaymentStatus(
         order.getOrderId(),
         needRefund ? PaymentStatus.REFUND_PENDING.name() : PaymentStatus.CANCELLED.name());
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "ORDER_RETURN_RECEIVED",
+          saved.getOrderCode(),
+          "Đã tiếp nhận hàng hoàn (MB04) cho đơn #" + saved.getOrderCode());
+    }
 
     return ordersQueryService.getOrderDetail(saved.getOrderCode());
   }

@@ -4,6 +4,7 @@ import com.wedbackendservice.nextgen.core.dto.PageResponse;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.util.PaginationUtil;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryRepository;
@@ -41,6 +42,7 @@ import java.time.LocalDateTime;
 import java.util.*;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.domain.Sort;
@@ -67,6 +69,9 @@ public class ShipmentsService {
   private final OutboxService outboxService;
   private final InventoryService inventoryService;
   private final OrderStateService orderStateService;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   /**
    * API 9.1: Khách hàng tra cứu hành trình vận chuyển (Public) Bảo vệ PII: Che tên người nhận, che
@@ -291,6 +296,17 @@ public class ShipmentsService {
       }
 
       sendShipmentNotification(order, targetStatus);
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "SHIPMENTS",
+          "SHIPMENT_" + targetStatus.name(),
+          shipment.getTrackingNumber(),
+          "Vận đơn "
+              + shipment.getTrackingNumber()
+              + " đã cập nhật: "
+              + getStatusLabel(targetStatus.name()));
     }
 
     return ShipmentStatusSyncResponse.builder()
@@ -623,6 +639,16 @@ public class ShipmentsService {
               reason,
               "status",
               "FAILED_DELIVERY"));
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "SHIPMENTS",
+          "SHIPMENT_FAILED_DELIVERY",
+          shipment.getTrackingNumber(),
+          "Vận đơn "
+              + shipment.getTrackingNumber()
+              + " báo giao thất bại — đơn chuyển sang hoàn về");
     }
 
     return ShipmentFailDeliveryResponse.builder()

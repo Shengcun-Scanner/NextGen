@@ -4,6 +4,7 @@ import com.wedbackendservice.nextgen.core.dto.PageResponse;
 import com.wedbackendservice.nextgen.core.dto.session.UploadSessionData;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.security.TokenRedisService;
 import com.wedbackendservice.nextgen.module.notification.enums.StorageType;
@@ -38,6 +39,7 @@ import java.util.Optional;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -64,6 +66,9 @@ public class ReviewsService {
   private final MinioStorageService minioStorageService;
   private final RedisTemplate<String, String> redisTemplate;
   private final ReviewMapper reviewMapper;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
 
   /**
    * Thời gian tối đa giữ chỗ ảnh trong lúc lưu đánh giá (bình thường được nhả ngay khi lưu xong).
@@ -168,6 +173,14 @@ public class ReviewsService {
     if (!images.isEmpty()) {
       reviewImageRepository.saveAll(images);
       deleteUploadSessionsAfterCommit(uploads);
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "REVIEWS",
+          "REVIEW_CREATED",
+          String.valueOf(saved.getReviewId()),
+          "Khách hàng vừa gửi đánh giá sản phẩm mới (" + saved.getRating() + " sao)");
     }
 
     return reviewMapper.toResponse(saved, images.stream().map(this::toViewUrl).toList());

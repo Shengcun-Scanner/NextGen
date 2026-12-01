@@ -129,4 +129,34 @@ class PaymentServiceTest {
         .isInstanceOf(AppException.class)
         .hasMessageContaining("COD");
   }
+
+  @Test
+  void createPaymentIntent_expiredOrder_rejected() {
+    when(securityHelper.getCurrentUser()).thenReturn(customerUser);
+    when(bankTransferConfig.getExpireMinutes()).thenReturn(30);
+
+    Order expiredOrder =
+        Order.builder()
+            .orderId(11L)
+            .orderCode("ORD101")
+            .user(customerUser)
+            .status("PENDING_PAYMENT")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .totalAmount(BigDecimal.valueOf(500000))
+            .finalAmount(BigDecimal.valueOf(500000))
+            .createdAt(java.time.LocalDateTime.now().minusMinutes(31))
+            .build();
+    when(orderRepository.findById(11L)).thenReturn(Optional.of(expiredOrder));
+
+    CreatePaymentIntentRequest request =
+        CreatePaymentIntentRequest.builder()
+            .orderId(11L)
+            .paymentMethod(PaymentMethod.BANK_TRANSFER)
+            .build();
+
+    assertThatThrownBy(() -> paymentService.createPaymentIntent(request))
+        .isInstanceOf(AppException.class)
+        .hasMessageContaining("hết thời hạn");
+  }
 }

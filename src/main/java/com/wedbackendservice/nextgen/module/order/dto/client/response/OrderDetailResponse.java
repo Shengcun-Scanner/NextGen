@@ -21,6 +21,8 @@ public class OrderDetailResponse {
   String note;
   String paymentMethod;
   String paymentStatus;
+  String paymentDeadline;
+  Long remainingSeconds;
   BigDecimal subtotal;
   BigDecimal voucherDiscount;
   BigDecimal shippingFee;

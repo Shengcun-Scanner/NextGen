@@ -25,6 +25,8 @@ public class MyOrderItemResponse {
   BigDecimal totalAmount;
   String paymentMethod;
   String paymentStatus;
+  String paymentDeadline;
+  Long remainingSeconds;
   String carrier;
   String trackingCode;
   String cancelReason;

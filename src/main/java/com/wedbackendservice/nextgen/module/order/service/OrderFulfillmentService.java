@@ -5,6 +5,7 @@ import com.wedbackendservice.nextgen.core.event.saga.PaymentResultEvent;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.notification.repository.AuditLogRepository;
@@ -38,6 +39,8 @@ import java.util.*;
 import java.util.concurrent.ThreadLocalRandom;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -58,6 +61,12 @@ public class OrderFulfillmentService {
   private final OrdersQueryService ordersQueryService;
   private final OutboxService outboxService;
   private final Clock clock;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
+
+  @Value("${payment.bank-transfer.expire-minutes:30}")
+  private int paymentExpireMinutes = 30;
 
   @Transactional
   public ConfirmOrderResponse confirmOrder(Long id, ConfirmOrderRequest request) {
@@ -147,6 +156,14 @@ public class OrderFulfillmentService {
         KafkaTopics.ORDER_CONFIRMED,
         confirmPayload);
 
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "ORDER_CONFIRMED",
+          order.getOrderCode(),
+          "Đơn #" + order.getOrderCode() + " đã được xác nhận và tạo vận đơn");
+    }
+
     String confirmedByName =
         operator.getFullName() != null
             ? operator.getFullName()
@@ -210,6 +227,14 @@ public class OrderFulfillmentService {
         order.getOrderId(),
         "status: " + currentStatus,
         "status: PREPARING");
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "ORDER_PREPARING",
+          order.getOrderCode(),
+          "Đơn #" + order.getOrderCode() + " đã chuyển sang Đang chuẩn bị hàng");
+    }
 
     return ordersQueryService.getOrderDetail(order.getOrderCode());
   }
@@ -282,6 +307,14 @@ public class OrderFulfillmentService {
           "Kiện hàng "
               + order.getOrderCode()
               + " đã xuất kho (MB03) và đang trên đường giao đến bạn.");
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "ORDER_SHIPPING",
+          order.getOrderCode(),
+          "Đơn #" + order.getOrderCode() + " đã xuất kho bàn giao vận chuyển");
     }
 
     String exportedByName =
@@ -390,6 +423,14 @@ public class OrderFulfillmentService {
             .message("Thanh toán chuyển khoản đã được nhân viên xác nhận thành công")
             .build());
 
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "PAYMENT_CONFIRMED",
+          updated.getOrderCode(),
+          "Đơn #" + updated.getOrderCode() + " đã được xác nhận thanh toán");
+    }
+
     return ordersQueryService.getOrderDetail(updated.getOrderCode());
   }
 
@@ -417,12 +458,31 @@ public class OrderFulfillmentService {
           ErrorCode.INVALID_REQUEST, "Đơn hàng không thuộc diện chờ chuyển khoản ngân hàng!");
     }
 
+    LocalDateTime now = LocalDateTime.now(clock);
+    int expireMins = paymentExpireMinutes > 0 ? paymentExpireMinutes : 30;
+    if (order.getCreatedAt() != null
+        && !"PAID".equalsIgnoreCase(order.getPaymentStatus())
+        && !"CUSTOMER_NOTIFIED".equalsIgnoreCase(order.getPaymentStatus())
+        && !now.isBefore(order.getCreatedAt().plusMinutes(expireMins))) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Mã QR đã hết thời hạn thanh toán (" + expireMins + " phút). Không thể xác nhận chuyển khoản!");
+    }
+
     if (!"PAID".equalsIgnoreCase(order.getPaymentStatus())) {
       order.setPaymentStatus("CUSTOMER_NOTIFIED");
       order.setUpdatedAt(LocalDateTime.now(clock));
       orderRepository.save(order);
 
       paymentPort.updatePaymentStatus(orderId, "CUSTOMER_NOTIFIED");
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "PAYMENT_CUSTOMER_NOTIFIED",
+          order.getOrderCode(),
+          "Khách vừa báo đã chuyển khoản QR cho đơn #" + order.getOrderCode());
     }
 
     return ordersQueryService.getOrderDetail(order.getOrderCode());
@@ -523,6 +583,16 @@ public class OrderFulfillmentService {
                 + order.getOrderCode()
                 + " đã được đóng do hệ thống đối soát chưa ghi nhận giao dịch chuyển khoản.");
       }
+    }
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "ORDERS",
+          "REFUND_RESOLVED",
+          order.getOrderCode(),
+          approved
+              ? "Đã xác nhận hoàn tiền đơn #" + order.getOrderCode()
+              : "Đã đóng yêu cầu hoàn tiền đơn #" + order.getOrderCode());
     }
 
     return ordersQueryService.getOrderDetail(order.getOrderCode());

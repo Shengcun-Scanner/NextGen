@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
+import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
@@ -58,6 +59,7 @@ import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
@@ -78,6 +80,9 @@ public class ReturnsService {
   private final InventoryRepository inventoryRepository;
   private final InventoryTransactionRepository inventoryTransactionRepository;
   private final ProductVariantRepository productVariantRepository;
+
+  @Autowired(required = false)
+  private PortalEventPublisher portalEventPublisher;
   private final PaymentRepository paymentRepository;
   private final AuditLogRepository auditLogRepository;
   private final OrderStatusHistoryRepository orderStatusHistoryRepository;
@@ -226,6 +231,14 @@ public class ReturnsService {
         returnRequest.getReturnId(),
         null,
         "Tạo yêu cầu đổi trả cho đơn hàng #" + order.getOrderCode());
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "RETURNS",
+          "RETURN_CREATED",
+          order.getOrderCode(),
+          "Khách vừa gửi yêu cầu đổi trả cho đơn #" + order.getOrderCode());
+    }
 
     return CreateReturnResponse.builder()
         .returnId(returnRequest.getReturnId())
@@ -540,6 +553,14 @@ public class ReturnsService {
         "status: PENDING",
         "status: REJECTED, reason: " + request.getRejectReason());
 
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "RETURNS",
+          "RETURN_REJECTED",
+          rejOrderCode,
+          "Yêu cầu đổi trả đơn #" + rejOrderCode + " đã bị từ chối");
+    }
+
     return InspectReturnResponse.builder()
         .returnId(returnRequest.getReturnId())
         .orderId(returnRequest.getOrder() != null ? returnRequest.getOrder().getOrderId() : null)
@@ -850,6 +871,14 @@ public class ReturnsService {
             "MB04",
             "restockedItemsCount",
             restockedList.size()));
+
+    if (portalEventPublisher != null) {
+      portalEventPublisher.publish(
+          "RETURNS",
+          "RETURN_APPROVED",
+          order != null ? order.getOrderCode() : String.valueOf(returnRequest.getReturnId()),
+          "Yêu cầu đổi trả #RMA-" + returnRequest.getReturnId() + " đã được duyệt");
+    }
 
     return InspectReturnResponse.builder()
         .returnId(returnRequest.getReturnId())
