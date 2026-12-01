@@ -221,6 +221,7 @@ public class OrderInventoryPaymentBusinessTest {
             voucherPort,
             notificationPort,
             inventoryPort,
+            shipmentPort,
             orderStateService,
             orderExpirationService,
             outboxService,
@@ -1368,32 +1369,124 @@ public class OrderInventoryPaymentBusinessTest {
   }
 
   // =========================================================================
-  // CASE 32: Chặn hủy đơn hàng khi đã được xác nhận (CONFIRMED)
+  // CASE 32: Cho phép hủy đơn ở CONFIRMED/PREPARING (hủy kèm vận đơn + tạo REFUND_PENDING nếu QR đã PAID)
+  // và chặn hủy khi đã bàn giao vận chuyển (PICKED_UP / SHIPPING)
   // =========================================================================
   @Test
-  @DisplayName("Case 32: Chặn hủy đơn hàng khi đã được xác nhận (CONFIRMED)")
-  void testCancelOrder_rejected_whenStatusConfirmed() {
+  @DisplayName("Case 32: Cho hủy ở CONFIRMED/PREPARING (kèm hủy vận đơn) và chặn ở PICKED_UP/SHIPPING")
+  void testCancelOrder_allowedAtConfirmedAndPreparing_rejectedAtPickedUpAndShipping() {
     when(securityHelper.getCurrentUser()).thenReturn(customer);
 
-    Order order =
+    Order confirmedQrOrder =
         Order.builder()
             .orderId(889L)
             .orderCode("DH889")
             .user(customer)
             .status("CONFIRMED")
+            .paymentMethod("BANK_TRANSFER")
             .paymentStatus("PAID")
+            .finalAmount(BigDecimal.valueOf(15000000))
             .build();
+    Shipment shipment =
+        Shipment.builder()
+            .shipmentId(991L)
+            .order(confirmedQrOrder)
+            .shippingStatus("READY_TO_PICK")
+            .build();
+    Payment payment = Payment.builder().paymentId(709L).order(confirmedQrOrder).status("SUCCESS").build();
 
-    when(orderRepository.findByOrderCode("DH889")).thenReturn(Optional.of(order));
+    when(orderRepository.findByOrderCode("DH889")).thenReturn(Optional.of(confirmedQrOrder));
+    when(orderRepository.findByOrderCodeForUpdate("DH889")).thenReturn(Optional.of(confirmedQrOrder));
+    when(shipmentRepository.findFirstByOrder_OrderId(889L)).thenReturn(Optional.of(shipment));
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(889L))
+        .thenReturn(Optional.of(payment));
+    when(stockReservationRepository.findByOrder_OrderIdAndStatus(889L, ReservationStatus.RESERVED))
+        .thenReturn(Collections.emptyList());
 
-    CancelOrderRequest req = CancelOrderRequest.builder().reason("Muốn hủy").build();
+    CancelOrderRequest req =
+        CancelOrderRequest.builder()
+            .reason("Muốn hủy trước khi xuất kho")
+            .bankInfo(
+                com.wedbackendservice.nextgen.module.order.dto.client.request.BankInfoRequest
+                    .builder()
+                    .bankName("Vietcombank")
+                    .accountNumber("1234567890")
+                    .accountHolder("NGUYEN VAN A")
+                    .build())
+            .build();
+    CancelOrderResponse res = ordersService.cancelOrder("DH889", req);
 
-    assertThatThrownBy(() -> ordersService.cancelOrder("DH889", req))
+    assertThat(res.getStatus()).isEqualTo("CANCELLED");
+    assertThat(res.getCancelledShipment()).isTrue();
+    assertThat(res.getRefundPending()).isTrue();
+    assertThat(shipment.getShippingStatus()).isEqualTo("CANCELLED");
+    assertThat(confirmedQrOrder.getPaymentStatus()).isEqualTo(PaymentStatus.REFUND_PENDING.name());
+    assertThat(confirmedQrOrder.getRefundBankName()).isEqualTo("Vietcombank");
+    assertThat(confirmedQrOrder.getRefundAccountNumber()).isEqualTo("1234567890");
+
+    // Chặn hủy khi đã PICKED_UP (đã lấy hàng / xuất kho)
+    Order pickedUpCodOrder =
+        Order.builder()
+            .orderId(8891L)
+            .orderCode("DH8891")
+            .user(customer)
+            .status("PICKED_UP")
+            .paymentMethod("COD")
+            .paymentStatus("UNPAID")
+            .build();
+    when(orderRepository.findByOrderCode("DH8891")).thenReturn(Optional.of(pickedUpCodOrder));
+    when(orderRepository.findByOrderCodeForUpdate("DH8891")).thenReturn(Optional.of(pickedUpCodOrder));
+
+    assertThatThrownBy(() -> ordersService.cancelOrder("DH8891", req))
         .isInstanceOf(AppException.class)
         .satisfies(
             e ->
                 assertThat(((AppException) e).getErrorCode())
                     .isEqualTo(ErrorCode.ERR_ORDER_CANNOT_CANCEL));
+  }
+
+  @Test
+  @DisplayName("Case 32b: Admin xác nhận hoàn tiền REFUND_PENDING -> REFUNDED thành công")
+  void testResolveOrderRefund_approved_marksRefunded() {
+    User staff = User.builder().userId(2L).email("staff@nextgen.vn").role(Role.STAFF).build();
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staff);
+    when(securityHelper.getCurrentUser()).thenReturn(staff);
+
+    Order cancelledQrOrder =
+        Order.builder()
+            .orderId(8892L)
+            .orderCode("DH8892")
+            .user(customer)
+            .status("CANCELLED")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("REFUND_PENDING")
+            .finalAmount(BigDecimal.valueOf(15000000))
+            .build();
+    Payment payment =
+        Payment.builder().paymentId(710L).order(cancelledQrOrder).status("REFUND_PENDING").build();
+
+    when(orderRepository.findByIdForUpdate(8892L)).thenReturn(Optional.of(cancelledQrOrder));
+    when(orderRepository.findByOrderCode("DH8892")).thenReturn(Optional.of(cancelledQrOrder));
+    when(orderItemRepository.findByOrderId(8892L)).thenReturn(Collections.emptyList());
+    when(orderStatusHistoryRepository.findByOrder_OrderIdOrderByCreatedAtDesc(8892L))
+        .thenReturn(Collections.emptyList());
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(8892L))
+        .thenReturn(Optional.of(payment));
+
+    var detail =
+        ordersService.resolveOrderRefund(
+            8892L,
+            com.wedbackendservice.nextgen.module.order.dto.portal.request.ResolveRefundRequest
+                .builder()
+                .approved(true)
+                .transactionRef("FT2612019999")
+                .note("Đã chuyển khoản hoàn qua VCB")
+                .build());
+
+    assertThat(detail.getPaymentStatus()).isEqualTo("REFUNDED");
+    assertThat(detail.getRefundTransactionRef()).isEqualTo("FT2612019999");
+    assertThat(payment.getStatus()).isEqualTo("REFUNDED");
+    assertThat(cancelledQrOrder.getRefundedAt()).isNotNull();
   }
 
   // =========================================================================

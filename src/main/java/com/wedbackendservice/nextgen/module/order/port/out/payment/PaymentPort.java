@@ -20,4 +20,6 @@ public interface PaymentPort {
       LocalDateTime paidAt,
       String provider,
       String method);
+
+  void completeRefund(Long orderId, String transactionRef, LocalDateTime refundedAt);
 }

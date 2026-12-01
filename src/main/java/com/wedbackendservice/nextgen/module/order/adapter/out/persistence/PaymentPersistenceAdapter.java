@@ -78,6 +78,23 @@ public class PaymentPersistenceAdapter implements PaymentPort {
     return toDto(saved);
   }
 
+  @Override
+  public void completeRefund(Long orderId, String transactionRef, LocalDateTime refundedAt) {
+    paymentRepository
+        .findFirstByOrder_OrderIdOrderByCreatedAtDesc(orderId)
+        .ifPresent(
+            payment -> {
+              payment.setStatus(PaymentStatus.REFUNDED.name());
+              if (transactionRef != null && !transactionRef.isBlank()) {
+                payment.setTransactionRef(transactionRef.trim());
+              }
+              if (refundedAt != null) {
+                payment.setUpdatedAt(refundedAt);
+              }
+              paymentRepository.save(payment);
+            });
+  }
+
   private PaymentInfoDto toDto(Payment payment) {
     return PaymentInfoDto.builder()
         .paymentId(payment.getPaymentId())

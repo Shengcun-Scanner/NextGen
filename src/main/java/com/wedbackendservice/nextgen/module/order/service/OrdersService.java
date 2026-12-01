@@ -9,6 +9,7 @@ import com.wedbackendservice.nextgen.module.order.dto.client.response.MyOrderIte
 import com.wedbackendservice.nextgen.module.order.dto.client.response.OrderDetailResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.ConfirmOrderRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.PackExportOrderRequest;
+import com.wedbackendservice.nextgen.module.order.dto.portal.request.ResolveRefundRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.AdminOrderListResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.ConfirmOrderResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.PackExportOrderResponse;
@@ -73,6 +74,11 @@ public class OrdersService {
   /** API Xác nhận đã nhận tiền chuyển khoản đơn hàng (STAFF / ADMIN) */
   public OrderDetailResponse confirmOrderPayment(Long orderId, String note) {
     return orderFulfillmentService.confirmOrderPayment(orderId, note);
+  }
+
+  /** API Xử lý hoàn tiền cho đơn hàng đã hủy (REFUND_PENDING -> REFUNDED / CANCELLED) */
+  public OrderDetailResponse resolveOrderRefund(Long orderId, ResolveRefundRequest request) {
+    return orderFulfillmentService.resolveOrderRefund(orderId, request);
   }
 
   /** API Khách hàng thông báo đã chuyển khoản thành công */

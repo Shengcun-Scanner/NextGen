@@ -28,6 +28,11 @@ public class MyOrderItemResponse {
   String carrier;
   String trackingCode;
   String cancelReason;
+  String refundBankName;
+  String refundAccountNumber;
+  String refundAccountHolder;
+  String refundTransactionRef;
+  String refundedAt;
   Long returnId;
   String returnStatus;
   String returnReason;

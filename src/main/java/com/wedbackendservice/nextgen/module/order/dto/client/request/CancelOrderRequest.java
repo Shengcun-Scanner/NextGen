@@ -13,4 +13,6 @@ import lombok.experimental.FieldDefaults;
 public class CancelOrderRequest {
   @NotBlank(message = "Lý do hủy đơn hàng không được để trống")
   String reason;
+
+  BankInfoRequest bankInfo;
 }

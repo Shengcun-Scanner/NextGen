@@ -70,6 +70,16 @@ public class OrderStateService {
     recordHistory(order, currentStatus, toStatus, actor, note);
   }
 
+  @Transactional
+  public void recordNote(Order order, User actor, String note) {
+    if (order == null || note == null || note.isBlank()) {
+      return;
+    }
+    OrderStatus currentStatus = OrderStatus.fromString(order.getStatus());
+    order.setUpdatedAt(LocalDateTime.now(clock));
+    recordHistory(order, currentStatus, currentStatus != null ? currentStatus : OrderStatus.CANCELLED, actor, note);
+  }
+
   private void recordHistory(
       Order order, OrderStatus from, OrderStatus to, User actor, String note) {
     try {

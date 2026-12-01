@@ -6,6 +6,7 @@ import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
+import com.wedbackendservice.nextgen.module.order.dto.client.request.BankInfoRequest;
 import com.wedbackendservice.nextgen.module.order.dto.client.request.CancelOrderRequest;
 import com.wedbackendservice.nextgen.module.order.dto.client.response.CancelOrderResponse;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
@@ -13,6 +14,7 @@ import com.wedbackendservice.nextgen.module.order.enums.OrderStatus;
 import com.wedbackendservice.nextgen.module.order.port.out.inventory.InventoryPort;
 import com.wedbackendservice.nextgen.module.order.port.out.notification.NotificationPort;
 import com.wedbackendservice.nextgen.module.order.port.out.payment.PaymentPort;
+import com.wedbackendservice.nextgen.module.order.port.out.shipment.ShipmentPort;
 import com.wedbackendservice.nextgen.module.order.port.out.voucher.VoucherPort;
 import com.wedbackendservice.nextgen.module.order.repository.OrderRepository;
 import com.wedbackendservice.nextgen.module.payment.enums.PaymentStatus;
@@ -41,6 +43,7 @@ public class OrderCancellationService {
   private final VoucherPort voucherPort;
   private final NotificationPort notificationPort;
   private final InventoryPort inventoryPort;
+  private final ShipmentPort shipmentPort;
   private final OrderStateService orderStateService;
   private final OrderExpirationService orderExpirationService;
   private final OutboxService outboxService;
@@ -71,12 +74,16 @@ public class OrderCancellationService {
     }
 
     String currentStatus = order.getStatus();
-    if (!OrderStatus.WAITING_CONFIRMATION.name().equalsIgnoreCase(currentStatus)
-        && !OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(currentStatus)
-        && !OrderStatus.PENDING.name().equalsIgnoreCase(currentStatus)) {
+    boolean canCancelStatus =
+        OrderStatus.WAITING_CONFIRMATION.name().equalsIgnoreCase(currentStatus)
+            || OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(currentStatus)
+            || OrderStatus.PENDING.name().equalsIgnoreCase(currentStatus)
+            || OrderStatus.CONFIRMED.name().equalsIgnoreCase(currentStatus)
+            || OrderStatus.PREPARING.name().equalsIgnoreCase(currentStatus);
+    if (!canCancelStatus) {
       throw new AppException(
           ErrorCode.ERR_ORDER_CANNOT_CANCEL,
-          "Không thể hủy đơn hàng do đơn đã được xác nhận hoặc đang trong quá trình giao hàng!");
+          "Không thể hủy đơn hàng sau khi đã bàn giao vận chuyển (đã lấy hàng / đang giao / đã giao)!");
     }
 
     LocalDateTime now = LocalDateTime.now(clock);
@@ -84,6 +91,14 @@ public class OrderCancellationService {
         (request != null && org.springframework.util.StringUtils.hasText(request.getReason()))
             ? request.getReason().trim()
             : "Khách hàng yêu cầu hủy đơn";
+
+    // Hủy vận đơn đi kèm nếu đơn đã được xác nhận / đang chuẩn bị hàng (chưa xuất kho giao shipper)
+    boolean shipmentCancelled = false;
+    if ((OrderStatus.CONFIRMED.name().equalsIgnoreCase(currentStatus)
+            || OrderStatus.PREPARING.name().equalsIgnoreCase(currentStatus))
+        && shipmentPort != null) {
+      shipmentCancelled = shipmentPort.cancelShipment(order.getOrderId(), reason);
+    }
 
     // Rollback giải phóng tồn giữ chỗ via InventoryPort
     boolean stockReleased = inventoryPort.releaseStockForOrder(order.getOrderId(), reason);
@@ -102,23 +117,35 @@ public class OrderCancellationService {
             || PaymentStatus.CUSTOMER_NOTIFIED.name().equalsIgnoreCase(order.getPaymentStatus());
 
     if (needRefund) {
+      BankInfoRequest bankInfo = request != null ? request.getBankInfo() : null;
+      if (bankInfo != null) {
+        if (org.springframework.util.StringUtils.hasText(bankInfo.getBankName())) {
+          order.setRefundBankName(bankInfo.getBankName().trim());
+        }
+        if (org.springframework.util.StringUtils.hasText(bankInfo.getAccountNumber())) {
+          order.setRefundAccountNumber(bankInfo.getAccountNumber().trim());
+        }
+        if (org.springframework.util.StringUtils.hasText(bankInfo.getAccountHolder())) {
+          order.setRefundAccountHolder(bankInfo.getAccountHolder().trim());
+        }
+      }
       paymentPort.updatePaymentStatus(order.getOrderId(), PaymentStatus.REFUND_PENDING.name());
+      order.setPaymentStatus(PaymentStatus.REFUND_PENDING.name());
     } else {
       paymentPort.updatePaymentStatus(order.getOrderId(), PaymentStatus.CANCELLED.name());
+      order.setPaymentStatus(PaymentStatus.CANCELLED.name());
     }
 
     // Cập nhật đơn hàng qua OrderStateService
     order.setCancelReason(reason);
-    if (needRefund) {
-      order.setPaymentStatus(PaymentStatus.REFUND_PENDING.name());
+    StringBuilder historyNote = new StringBuilder("Hủy đơn hàng: ").append(reason);
+    if (shipmentCancelled) {
+      historyNote.append(" (Đã hủy vận đơn đi kèm)");
     }
-    orderStateService.transition(
-        order,
-        OrderStatus.CANCELLED,
-        currentUser,
-        "Hủy đơn hàng: "
-            + reason
-            + (needRefund ? " (Đã tạo yêu cầu hoàn tiền REFUND_PENDING)" : ""));
+    if (needRefund) {
+      historyNote.append(" (Đã tạo yêu cầu hoàn tiền REFUND_PENDING)");
+    }
+    orderStateService.transition(order, OrderStatus.CANCELLED, currentUser, historyNote.toString());
     orderRepository.save(order);
 
     // Phát Outbox Event OrderCancelled / RefundRequested (Notification xử lý bất đồng bộ qua Kafka)
@@ -143,6 +170,10 @@ public class OrderCancellationService {
     return CancelOrderResponse.builder()
         .orderCode(order.getOrderCode())
         .status(OrderStatus.CANCELLED.name())
+        .paymentStatus(order.getPaymentStatus())
+        .refundPending(needRefund)
+        .refundAmount(needRefund ? order.getFinalTotal() : BigDecimal.ZERO)
+        .cancelledShipment(shipmentCancelled)
         .cancelReason(reason)
         .releasedHoldStock(stockReleased)
         .cancelledAt(DateTimeUtil.formatIsoInstant(now))

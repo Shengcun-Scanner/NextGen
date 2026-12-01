@@ -73,6 +73,29 @@ public class ShipmentPersistenceAdapter implements ShipmentPort {
     return toDto(saved);
   }
 
+  @Override
+  public boolean cancelShipment(Long orderId, String reason) {
+    Optional<Shipment> shipmentOpt = shipmentRepository.findFirstByOrder_OrderId(orderId);
+    if (shipmentOpt.isEmpty()) {
+      return false;
+    }
+    Shipment shipment = shipmentOpt.get();
+    String status = shipment.getShippingStatus();
+    if (ShipmentStatus.DELIVERED.name().equalsIgnoreCase(status)
+        || ShipmentStatus.CANCELLED.name().equalsIgnoreCase(status)) {
+      return false;
+    }
+    shipment.setShippingStatus(ShipmentStatus.CANCELLED.name());
+    String cancelNote =
+        (reason != null && !reason.isBlank()) ? "Hủy vận đơn: " + reason.trim() : "Hủy vận đơn";
+    shipment.setNotes(
+        shipment.getNotes() != null && !shipment.getNotes().isBlank()
+            ? shipment.getNotes() + " | " + cancelNote
+            : cancelNote);
+    shipmentRepository.save(shipment);
+    return true;
+  }
+
   private ShipmentInfoDto toDto(Shipment s) {
     return ShipmentInfoDto.builder()
         .shipmentId(s.getShipmentId())

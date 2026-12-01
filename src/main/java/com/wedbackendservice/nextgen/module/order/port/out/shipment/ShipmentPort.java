@@ -14,4 +14,6 @@ public interface ShipmentPort {
 
   ShipmentInfoDto markShipped(
       Long orderId, String assignedShipper, String exportNote, LocalDateTime shippedAt);
+
+  boolean cancelShipment(Long orderId, String reason);
 }

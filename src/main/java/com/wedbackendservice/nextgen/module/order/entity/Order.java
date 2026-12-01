@@ -52,6 +52,15 @@ public class Order {
 
   String note;
   String cancelReason;
+  @Column(length = 100)
+  String refundBankName;
+  @Column(length = 64)
+  String refundAccountNumber;
+  @Column(length = 120)
+  String refundAccountHolder;
+  @Column(length = 100)
+  String refundTransactionRef;
+  LocalDateTime refundedAt;
   LocalDateTime completedAt;
 
   @Version Long version;

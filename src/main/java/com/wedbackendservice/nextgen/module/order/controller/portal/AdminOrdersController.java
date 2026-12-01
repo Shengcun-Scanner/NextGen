@@ -3,6 +3,7 @@ package com.wedbackendservice.nextgen.module.order.controller.portal;
 import com.wedbackendservice.nextgen.core.dto.ApiResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.ConfirmOrderRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.PackExportOrderRequest;
+import com.wedbackendservice.nextgen.module.order.dto.portal.request.ResolveRefundRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.AdminOrderListResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.ConfirmOrderResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.PackExportOrderResponse;
@@ -78,6 +79,23 @@ public class AdminOrdersController {
     return ApiResponse.ok(
         "Đã xác nhận nhận tiền chuyển khoản cho đơn hàng thành công!",
         ordersService.confirmOrderPayment(id, note));
+  }
+
+  /** API 8.10: — Xử lý hoàn tiền cho đơn hàng hủy ở trạng thái REFUND_PENDING (STAFF / ADMIN) */
+  @PreAuthorize("hasAnyRole('STAFF','ADMIN')")
+  @PostMapping("/{id:[0-9]+}/resolve-refund")
+  public ApiResponse<
+          com.wedbackendservice.nextgen.module.order.dto.client.response.OrderDetailResponse>
+      resolveRefund(
+          @PathVariable Long id, @RequestBody(required = false) ResolveRefundRequest request) {
+    ResolveRefundRequest safeReq =
+        request != null ? request : ResolveRefundRequest.builder().approved(true).build();
+    boolean approved = safeReq.getApproved() == null || safeReq.getApproved();
+    String msg =
+        approved
+            ? "Đã xác nhận hoàn tiền cho khách hàng thành công!"
+            : "Đã đóng yêu cầu hoàn tiền (không ghi nhận giao dịch chuyển khoản)!";
+    return ApiResponse.ok(msg, ordersService.resolveOrderRefund(id, safeReq));
   }
 
   /** API 8.9: — Thủ kho nhận hàng hoàn kho & Hoàn tất hủy đơn (STAFF / ADMIN) */

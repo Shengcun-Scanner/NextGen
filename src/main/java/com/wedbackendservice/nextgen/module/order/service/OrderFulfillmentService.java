@@ -12,6 +12,7 @@ import com.wedbackendservice.nextgen.module.order.dto.client.response.OrderDetai
 import com.wedbackendservice.nextgen.module.order.dto.client.response.ShipmentDetailResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.ConfirmOrderRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.PackExportOrderRequest;
+import com.wedbackendservice.nextgen.module.order.dto.portal.request.ResolveRefundRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.ConfirmOrderResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.ExportedItemResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.PackExportOrderResponse;
@@ -422,6 +423,106 @@ public class OrderFulfillmentService {
       orderRepository.save(order);
 
       paymentPort.updatePaymentStatus(orderId, "CUSTOMER_NOTIFIED");
+    }
+
+    return ordersQueryService.getOrderDetail(order.getOrderCode());
+  }
+
+  @Transactional
+  public OrderDetailResponse resolveOrderRefund(Long orderId, ResolveRefundRequest request) {
+    User operator = securityHelper.authenticateStaffOrAdmin();
+    Order order =
+        orderRepository
+            .findByIdForUpdate(orderId)
+            .or(() -> orderRepository.findById(orderId))
+            .orElseThrow(
+                () ->
+                    new AppException(
+                        ErrorCode.ERR_ORDER_NOT_FOUND,
+                        "Không tìm thấy đơn hàng ID " + orderId + "!"));
+
+    if (!PaymentStatus.REFUND_PENDING.name().equalsIgnoreCase(order.getPaymentStatus())) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Chỉ có thể xử lý hoàn tiền cho đơn hàng đang ở trạng thái Chờ hoàn tiền (REFUND_PENDING)!");
+    }
+
+    boolean approved = request == null || request.getApproved() == null || request.getApproved();
+    LocalDateTime now = LocalDateTime.now(clock);
+    String note =
+        request != null && StringUtils.hasText(request.getNote()) ? request.getNote().trim() : null;
+
+    if (approved) {
+      String txRef =
+          (request != null && StringUtils.hasText(request.getTransactionRef()))
+              ? request.getTransactionRef().trim()
+              : "REFUND-" + order.getOrderCode() + "-" + System.currentTimeMillis();
+      order.setPaymentStatus(PaymentStatus.REFUNDED.name());
+      order.setRefundTransactionRef(txRef);
+      order.setRefundedAt(now);
+      String historyMsg =
+          "Hoàn tiền thành công (Mã GD: " + txRef + ")" + (note != null ? " — " + note : "");
+      orderStateService.recordNote(order, operator, historyMsg);
+      orderRepository.save(order);
+
+      paymentPort.completeRefund(orderId, txRef, now);
+
+      try {
+        auditLogRepository.log(
+            operator,
+            "RESOLVE_REFUND_APPROVED",
+            "Orders",
+            orderId,
+            "paymentStatus: REFUND_PENDING",
+            "paymentStatus: REFUNDED, txRef: " + txRef);
+      } catch (Exception e) {
+        log.warn("Không thể ghi audit log resolveOrderRefund: {}", e.getMessage());
+      }
+
+      if (order.getUser() != null) {
+        notificationPort.sendNotification(
+            order.getUser().getUserId(),
+            order.getOrderId(),
+            "Đã hoàn tiền đơn hàng " + order.getOrderCode(),
+            "Số tiền "
+                + order.getFinalTotal()
+                + "đ của đơn "
+                + order.getOrderCode()
+                + " đã được chuyển khoản hoàn lại (Mã GD: "
+                + txRef
+                + ").");
+      }
+    } else {
+      order.setPaymentStatus(PaymentStatus.CANCELLED.name());
+      String historyMsg =
+          "Đóng yêu cầu hoàn tiền (Chưa ghi nhận tiền chuyển khoản vào hệ thống)"
+              + (note != null ? " — " + note : "");
+      orderStateService.recordNote(order, operator, historyMsg);
+      orderRepository.save(order);
+
+      paymentPort.updatePaymentStatus(orderId, PaymentStatus.CANCELLED.name());
+
+      try {
+        auditLogRepository.log(
+            operator,
+            "RESOLVE_REFUND_REJECTED",
+            "Orders",
+            orderId,
+            "paymentStatus: REFUND_PENDING",
+            "paymentStatus: CANCELLED");
+      } catch (Exception e) {
+        log.warn("Không thể ghi audit log resolveOrderRefund: {}", e.getMessage());
+      }
+
+      if (order.getUser() != null) {
+        notificationPort.sendNotification(
+            order.getUser().getUserId(),
+            order.getOrderId(),
+            "Đóng yêu cầu hoàn tiền đơn " + order.getOrderCode(),
+            "Yêu cầu hoàn tiền đơn "
+                + order.getOrderCode()
+                + " đã được đóng do hệ thống đối soát chưa ghi nhận giao dịch chuyển khoản.");
+      }
     }
 
     return ordersQueryService.getOrderDetail(order.getOrderCode());
