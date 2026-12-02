@@ -33,6 +33,18 @@ public interface OrderRepository
       "SELECT o FROM Order o WHERE o.status NOT IN ('CANCELLED', 'RETURNING') AND o.createdAt >= :afterDate")
   List<Order> findValidOrdersForReportsAfter(@Param("afterDate") java.time.LocalDateTime afterDate);
 
+  @Query(
+      "SELECT COUNT(o), COALESCE(SUM(CASE WHEN o.finalAmount IS NOT NULL THEN o.finalAmount ELSE COALESCE(o.totalAmount, 0) END), 0) "
+          + "FROM Order o WHERE o.status = 'COMPLETED'")
+  List<Object[]> getCompletedOrderTotals();
+
+  @Query(
+      "SELECT o.createdAt, CASE WHEN o.finalAmount IS NOT NULL THEN o.finalAmount ELSE COALESCE(o.totalAmount, 0) END "
+          + "FROM Order o WHERE o.status = 'COMPLETED' AND (:afterDate IS NULL OR o.createdAt >= :afterDate) "
+          + "ORDER BY o.createdAt ASC")
+  List<Object[]> findCompletedOrderDateAndAmountAfter(
+      @Param("afterDate") java.time.LocalDateTime afterDate);
+
   Optional<Order> findByOrderCode(String orderCode);
 
   @Lock(LockModeType.PESSIMISTIC_WRITE)

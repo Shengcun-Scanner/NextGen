@@ -223,8 +223,15 @@ public class SecurityConfig {
   @Bean
   public CorsConfigurationSource corsConfigurationSource(List<String> origins) {
     CorsConfiguration corsConfiguration = new CorsConfiguration();
-    corsConfiguration.setAllowedOrigins(origins);
+    List<String> safeOrigins =
+        origins != null
+            ? origins.stream()
+                .filter(o -> o != null && !o.isBlank() && !"*".equals(o.trim()))
+                .toList()
+            : List.of();
+    corsConfiguration.setAllowedOrigins(safeOrigins);
     corsConfiguration.setAllowedOriginPatterns(List.of("http://localhost:*", "http://127.0.0.1:*"));
+    corsConfiguration.setAllowCredentials(true);
     corsConfiguration.setAllowedMethods(
         List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
     corsConfiguration.setAllowedHeaders(List.of("*"));

@@ -5,13 +5,15 @@ import com.wedbackendservice.nextgen.core.outbox.repository.OutboxEventRepositor
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Component
@@ -21,8 +23,10 @@ public class OutboxPublisherScheduler {
   private final OutboxEventRepository outboxEventRepository;
   private final KafkaTemplate<String, String> kafkaTemplate;
 
+  @Autowired(required = false)
+  private TransactionTemplate transactionTemplate;
+
   @Scheduled(fixedDelay = 1500)
-  @Transactional
   public void publishPendingOutboxEvents() {
     List<OutboxEvent> pendingEvents =
         outboxEventRepository.findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
@@ -31,14 +35,23 @@ public class OutboxPublisherScheduler {
     }
 
     for (OutboxEvent event : pendingEvents) {
+      int claimed = runInTx(() -> outboxEventRepository.claimEventAtomic(event.getId()));
+      if (claimed == 0) {
+        continue;
+      }
+
       try {
         kafkaTemplate
             .send(event.getTopic(), event.getAggregateId(), event.getPayload())
             .get(5, TimeUnit.SECONDS);
 
-        event.setStatus("SUCCESS");
-        event.setProcessedAt(LocalDateTime.now());
-        outboxEventRepository.save(event);
+        runInTx(
+            () -> {
+              event.setStatus("SUCCESS");
+              event.setProcessedAt(LocalDateTime.now());
+              outboxEventRepository.save(event);
+              return null;
+            });
         log.info(
             "[OutboxPublisher] Published event ID: {} ({}) to topic: {}",
             event.getId(),
@@ -46,24 +59,37 @@ public class OutboxPublisherScheduler {
             event.getTopic());
       } catch (Exception e) {
         int retries = event.getRetryCount() != null ? event.getRetryCount() + 1 : 1;
-        event.setRetryCount(retries);
-        event.setLastError(e.getMessage());
+        String errMsg = e.getMessage();
+        String safeErr = errMsg != null && errMsg.length() > 250 ? errMsg.substring(0, 250) : errMsg;
+        runInTx(
+            () -> {
+              event.setRetryCount(retries);
+              event.setLastError(safeErr);
+              event.setStatus(retries >= 5 ? "FAILED" : "PENDING");
+              outboxEventRepository.save(event);
+              return null;
+            });
         if (retries >= 5) {
-          event.setStatus("FAILED");
           log.error(
               "[OutboxPublisher] Event ID {} failed permanently after {} retries: {}",
               event.getId(),
               retries,
-              e.getMessage());
+              safeErr);
         } else {
           log.warn(
               "[OutboxPublisher] Event ID {} retry {}/5 failed: {}",
               event.getId(),
               retries,
-              e.getMessage());
+              safeErr);
         }
-        outboxEventRepository.save(event);
       }
     }
+  }
+
+  private <T> T runInTx(Supplier<T> action) {
+    if (transactionTemplate != null) {
+      return transactionTemplate.execute(status -> action.get());
+    }
+    return action.get();
   }
 }

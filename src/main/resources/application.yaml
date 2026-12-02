@@ -12,7 +12,7 @@ spring:
     password: ${DB_PASSWORD:quang}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${JPA_DDL_AUTO:update}
     show-sql: false
   data:
     redis:
@@ -52,6 +52,9 @@ app:
   auth:
     # yes = đăng nhập qua OTP (gửi mã xác thực); no = đăng nhập trực tiếp bằng tài khoản & mật khẩu (không cần OTP)
     login-otp-required: ${AUTH_LOGIN_OTP_REQUIRED:no}
+    cookie-secure: ${AUTH_COOKIE_SECURE:false}
+  payment:
+    demo-enabled: ${PAYMENT_DEMO_ENABLED:false}
   cors:
     allowed-origins: ${CORS_ALLOWED_ORIGINS:"http://localhost:8080,http://localhost:3000"}
   sms:

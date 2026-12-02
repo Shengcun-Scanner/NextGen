@@ -29,6 +29,8 @@ public interface InventoryRepository
 
   List<Inventory> findByVariant_VariantIdIn(Collection<Long> variantIds);
 
+  List<Inventory> findByVariant_Product_ProductIdIn(Collection<Long> productIds);
+
   @Query("SELECT i FROM Inventory i WHERE i.quantity > 0")
   List<Inventory> findWithStockPositive();
 

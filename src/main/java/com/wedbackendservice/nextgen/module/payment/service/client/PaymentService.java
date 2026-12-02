@@ -34,6 +34,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -60,6 +61,13 @@ public class PaymentService {
 
   @Autowired(required = false)
   private PortalEventPublisher portalEventPublisher;
+
+  @Value("${app.payment.demo-enabled:false}")
+  private boolean paymentDemoEnabled = false;
+
+  public void setPaymentDemoEnabled(boolean paymentDemoEnabled) {
+    this.paymentDemoEnabled = paymentDemoEnabled;
+  }
 
   /**
    * API 10.1: tạo thanh toán QR mô phỏng (chỉ dành cho BANK_TRANSFER). COD tuyệt đối không hiển thị
@@ -173,6 +181,11 @@ public class PaymentService {
    */
   @Transactional
   public SimulateCallbackResponse simulateSuccess(Long paymentId) {
+    if (!paymentDemoEnabled) {
+      throw new AppException(
+          ErrorCode.FORBIDDEN,
+          "Chức năng giả lập thanh toán đã bị tắt trên môi trường này.");
+    }
     User user = securityHelper.getCurrentUser();
     Payment payment =
         paymentRepository
@@ -281,6 +294,11 @@ public class PaymentService {
    */
   @Transactional
   public SimulateCallbackResponse simulateFailure(Long paymentId, String reason) {
+    if (!paymentDemoEnabled) {
+      throw new AppException(
+          ErrorCode.FORBIDDEN,
+          "Chức năng giả lập thanh toán đã bị tắt trên môi trường này.");
+    }
     User user = securityHelper.getCurrentUser();
     Payment payment =
         paymentRepository

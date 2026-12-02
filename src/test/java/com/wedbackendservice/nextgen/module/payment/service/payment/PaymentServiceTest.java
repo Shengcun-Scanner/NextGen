@@ -159,4 +159,11 @@ class PaymentServiceTest {
         .isInstanceOf(AppException.class)
         .hasMessageContaining("hết thời hạn");
   }
+
+  @Test
+  void simulateSuccess_whenDemoDisabled_throwsForbidden() {
+    assertThatThrownBy(() -> paymentService.simulateSuccess(100L))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.FORBIDDEN);
+  }
 }

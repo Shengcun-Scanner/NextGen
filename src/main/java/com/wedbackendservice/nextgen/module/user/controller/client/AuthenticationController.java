@@ -2,6 +2,8 @@ package com.wedbackendservice.nextgen.module.user.controller.client;
 
 import com.nimbusds.jose.JOSEException;
 import com.wedbackendservice.nextgen.core.dto.ApiResponse;
+import com.wedbackendservice.nextgen.core.exception.AppException;
+import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.ChangePasswordRequest;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.ForgotPasswordRequest;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.ForgotResendOtpRequest;
@@ -24,10 +26,15 @@ import com.wedbackendservice.nextgen.module.user.dto.client.response.RegisterVer
 import com.wedbackendservice.nextgen.module.user.dto.client.response.ResendOtpResponse;
 import com.wedbackendservice.nextgen.module.user.dto.client.response.UserMeResponse;
 import com.wedbackendservice.nextgen.module.user.service.client.AuthenticationService;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import java.text.ParseException;
+import java.time.Duration;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseCookie;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -35,13 +42,55 @@ import org.springframework.web.bind.annotation.*;
 @RequiredArgsConstructor
 public class AuthenticationController {
 
+  public static final String REFRESH_COOKIE_NAME = "nextgen_refresh_token";
+  private static final String REFRESH_COOKIE_PATH = "/nextgen/api/v1/auth";
+
   private final AuthenticationService authenticationService;
+
+  @Value("${jwt.refresh-expiration:604800}")
+  private long refreshExpiration = 604800L;
+
+  @Value("${app.auth.cookie-secure:false}")
+  private boolean cookieSecure = false;
+
+  private void attachRefreshCookie(HttpServletResponse httpResponse, String refreshToken) {
+    if (httpResponse == null || refreshToken == null || refreshToken.isBlank()) {
+      return;
+    }
+    ResponseCookie cookie =
+        ResponseCookie.from(REFRESH_COOKIE_NAME, refreshToken)
+            .httpOnly(true)
+            .secure(cookieSecure)
+            .path(REFRESH_COOKIE_PATH)
+            .sameSite("Lax")
+            .maxAge(Duration.ofSeconds(Math.max(1L, refreshExpiration)))
+            .build();
+    httpResponse.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+  }
+
+  private void clearRefreshCookie(HttpServletResponse httpResponse) {
+    if (httpResponse == null) {
+      return;
+    }
+    ResponseCookie cookie =
+        ResponseCookie.from(REFRESH_COOKIE_NAME, "")
+            .httpOnly(true)
+            .secure(cookieSecure)
+            .path(REFRESH_COOKIE_PATH)
+            .sameSite("Lax")
+            .maxAge(0)
+            .build();
+    httpResponse.addHeader(HttpHeaders.SET_COOKIE, cookie.toString());
+  }
 
   /** API 1: Đăng nhập (gửi OTP hoặc cấp token trực tiếp tùy app.auth.login-otp-required) */
   @PostMapping({"/login", "/login-initiate"})
   public ApiResponse<LoginInitiateResponse> loginInitiate(
-      @Valid @RequestBody LoginInitiateRequest request) {
+      @Valid @RequestBody LoginInitiateRequest request, HttpServletResponse httpResponse) {
     LoginInitiateResponse response = authenticationService.initiateLogin(request);
+    if (response != null && response.getRefreshToken() != null) {
+      attachRefreshCookie(httpResponse, response.getRefreshToken());
+    }
     String message =
         Boolean.FALSE.equals(response.getOtpRequired())
             ? "Đăng nhập thành công!"
@@ -52,8 +101,10 @@ public class AuthenticationController {
   /** API 2: Xác thực mã OTP Đăng nhập (Bước 2 Đăng nhập) */
   @PostMapping("/login-verify-otp")
   public ApiResponse<LoginVerifyOtpResponse> loginVerifyOtp(
-      @Valid @RequestBody LoginVerifyOtpRequest request) {
-    return ApiResponse.ok("Đăng nhập thành công!", authenticationService.verifyLoginOtp(request));
+      @Valid @RequestBody LoginVerifyOtpRequest request, HttpServletResponse httpResponse) {
+    LoginVerifyOtpResponse response = authenticationService.verifyLoginOtp(request);
+    attachRefreshCookie(httpResponse, response != null ? response.getRefreshToken() : null);
+    return ApiResponse.ok("Đăng nhập thành công!", response);
   }
 
   /** API 3: Gửi lại mã OTP Đăng nhập */
@@ -77,10 +128,10 @@ public class AuthenticationController {
   @ResponseStatus(HttpStatus.CREATED)
   @PostMapping("/register-verify-otp")
   public ApiResponse<RegisterVerifyOtpResponse> registerVerifyOtp(
-      @Valid @RequestBody RegisterVerifyOtpRequest request) {
-    return ApiResponse.created(
-        "Đăng ký và kích hoạt tài khoản thành công!",
-        authenticationService.verifyRegisterOtp(request));
+      @Valid @RequestBody RegisterVerifyOtpRequest request, HttpServletResponse httpResponse) {
+    RegisterVerifyOtpResponse response = authenticationService.verifyRegisterOtp(request);
+    attachRefreshCookie(httpResponse, response != null ? response.getRefreshToken() : null);
+    return ApiResponse.created("Đăng ký và kích hoạt tài khoản thành công!", response);
   }
 
   /** API 6: Gửi lại mã OTP Đăng ký */
@@ -117,17 +168,31 @@ public class AuthenticationController {
         authenticationService.resendForgotPasswordOtp(request));
   }
 
-  /** API 10: Cấp lại Cặp Token */
+  /** API 10: Cấp lại Cặp Token (hỗ trợ cả HttpOnly cookie và JSON body) */
   @PostMapping("/refresh-token")
   public ApiResponse<RefreshTokenResponse> refreshToken(
-      @Valid @RequestBody RefreshTokenRequest request) throws ParseException, JOSEException {
-    return ApiResponse.ok(authenticationService.refreshAccessToken(request));
+      @RequestBody(required = false) RefreshTokenRequest request,
+      @CookieValue(name = REFRESH_COOKIE_NAME, required = false) String cookieRefreshToken,
+      HttpServletResponse httpResponse)
+      throws ParseException, JOSEException {
+    String bodyToken = request != null ? request.getRefreshToken() : null;
+    String effectiveToken =
+        (bodyToken != null && !bodyToken.isBlank()) ? bodyToken : cookieRefreshToken;
+    if (effectiveToken == null || effectiveToken.isBlank()) {
+      throw new AppException(ErrorCode.UNAUTHENTICATED, "Refresh token không được để trống");
+    }
+    RefreshTokenResponse response =
+        authenticationService.refreshAccessToken(
+            RefreshTokenRequest.builder().refreshToken(effectiveToken).build());
+    attachRefreshCookie(httpResponse, response != null ? response.getRefreshToken() : null);
+    return ApiResponse.ok(response);
   }
 
   /** API 11: Đăng xuất */
   @PostMapping("/logout")
-  public ApiResponse<Void> logout() throws ParseException {
+  public ApiResponse<Void> logout(HttpServletResponse httpResponse) throws ParseException {
     authenticationService.logout();
+    clearRefreshCookie(httpResponse);
     return ApiResponse.ok("Đăng xuất tài khoản thành công", null);
   }
 

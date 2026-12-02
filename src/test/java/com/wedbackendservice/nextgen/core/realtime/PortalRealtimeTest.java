@@ -3,8 +3,10 @@ package com.wedbackendservice.nextgen.core.realtime;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.*;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.ApplicationEventPublisher;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 class PortalRealtimeTest {
@@ -40,6 +42,36 @@ class PortalRealtimeTest {
 
     PortalEventMessage evt =
         PortalEventMessage.builder().eventId("1").domain("ORDERS").action("ORDER_CREATED").build();
+    publisher.onPortalEvent(evt);
+    verify(registry).broadcast(evt);
+  }
+
+  @Test
+  void publisher_usesRedisPubSubWhenConfigured_andFallsBackWhenRedisFails() {
+    ApplicationEventPublisher appPublisher = mock(ApplicationEventPublisher.class);
+    PortalSseRegistry registry = spy(new PortalSseRegistry());
+    StringRedisTemplate redisTemplate = mock(StringRedisTemplate.class);
+    PortalEventPublisher publisher = new PortalEventPublisher(appPublisher, registry);
+    publisher.setRedisBridge(redisTemplate, new ObjectMapper());
+
+    PortalEventMessage evt =
+        PortalEventMessage.builder()
+            .eventId("evt-redis-1")
+            .domain("ORDERS")
+            .action("ORDER_PAID")
+            .referenceCode("DH-2")
+            .build();
+
+    publisher.onPortalEvent(evt);
+    verify(redisTemplate)
+        .convertAndSend(
+            eq(PortalEventPublisher.REDIS_PORTAL_EVENTS_CHANNEL),
+            contains("\"eventId\":\"evt-redis-1\""));
+    verify(registry, never()).broadcast(evt);
+
+    doThrow(new RuntimeException("Redis down"))
+        .when(redisTemplate)
+        .convertAndSend(eq(PortalEventPublisher.REDIS_PORTAL_EVENTS_CHANNEL), anyString());
     publisher.onPortalEvent(evt);
     verify(registry).broadcast(evt);
   }

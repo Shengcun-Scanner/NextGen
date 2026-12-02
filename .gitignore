@@ -31,3 +31,9 @@ build/
 
 ### VS Code ###
 .vscode/
+
+### Temp & Logs ###
+~$*.docx
+*.log
+jmeter/*.jtl
+jmeter/*.log

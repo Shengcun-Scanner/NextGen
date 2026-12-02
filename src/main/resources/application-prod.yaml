@@ -1,0 +1,12 @@
+# Production profile: activate with --spring.profiles.active=prod
+spring:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    show-sql: false
+
+app:
+  payment:
+    demo-enabled: false
+  auth:
+    cookie-secure: true

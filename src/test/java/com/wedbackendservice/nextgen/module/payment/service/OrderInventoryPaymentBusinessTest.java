@@ -256,6 +256,7 @@ public class OrderInventoryPaymentBusinessTest {
             inventoryService,
             outboxService,
             orderStateService);
+    paymentService.setPaymentDemoEnabled(true);
 
     shipmentsService =
         new ShipmentsService(
