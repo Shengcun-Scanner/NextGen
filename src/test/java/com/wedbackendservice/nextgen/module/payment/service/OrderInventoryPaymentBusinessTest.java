@@ -740,6 +740,7 @@ public class OrderInventoryPaymentBusinessTest {
     when(stockReservationRepository.findByOrder_OrderIdAndStatus(4001L, ReservationStatus.RESERVED))
         .thenReturn(List.of(res));
     when(inventoryRepository.findWithLockByVariantId(101L)).thenReturn(Optional.of(invA));
+    when(inventoryRepository.deductStockAndReservedAtomic(eq(101L), eq(2), any())).thenReturn(1);
 
     boolean ok = inventoryService.exportStockForOrder(4001L, staff, "MB03 note");
     assertThat(ok).isTrue();
@@ -980,7 +981,7 @@ public class OrderInventoryPaymentBusinessTest {
     Order expOrder = Order.builder().orderId(9001L).status("PENDING_PAYMENT").build();
     when(orderRepository.findExpiredPendingOrders(any(LocalDateTime.class)))
         .thenReturn(List.of(expOrder));
-    when(orderRepository.findById(9001L)).thenReturn(Optional.of(expOrder));
+    when(orderRepository.findByIdForUpdate(9001L)).thenReturn(Optional.of(expOrder));
     when(orderItemRepository.findByOrderIdIn(anyList())).thenReturn(List.of());
 
     Payment pendingPay =
