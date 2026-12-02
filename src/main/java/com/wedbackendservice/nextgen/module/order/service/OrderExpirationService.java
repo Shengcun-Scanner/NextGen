@@ -46,7 +46,7 @@ public class OrderExpirationService {
    */
   @Transactional(propagation = Propagation.REQUIRES_NEW)
   public boolean cancelSingleExpiredOrder(Long orderId, int expireMins) {
-    Order order = orderRepository.findById(orderId).orElse(null);
+    Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
     if (order == null) {
       return false;
     }

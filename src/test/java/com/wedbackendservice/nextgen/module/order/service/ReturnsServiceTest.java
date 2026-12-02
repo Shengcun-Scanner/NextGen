@@ -136,7 +136,7 @@ class ReturnsServiceTest {
   @DisplayName("Tạo yêu cầu đổi trả thành công trong vòng 30 ngày")
   void createReturn_Success() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
-    when(orderRepository.findById(210L)).thenReturn(Optional.of(testOrder));
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
     when(returnRequestRepository.existsByOrder_OrderIdAndStatusIn(eq(210L), anyCollection()))
         .thenReturn(false);
 
@@ -166,6 +166,8 @@ class ReturnsServiceTest {
     assertThat(response.getStatus()).isEqualTo("PENDING");
     assertThat(response.getOrderCode()).isEqualTo("ORD-20261102-004");
     assertThat(response.getRequestedBy()).isEqualTo(105L);
+    verify(orderRepository).findByIdForUpdate(210L);
+    verify(orderRepository, never()).findById(anyLong());
     verify(auditLogRepository, times(1))
         .log(
             eq(testUser), eq("CREATE_RETURN_REQUEST"), anyString(), eq(35L), isNull(), anyString());
@@ -183,7 +185,7 @@ class ReturnsServiceTest {
             .status("COMPLETED")
             .completedAt(LocalDateTime.now().minusDays(35))
             .build();
-    when(orderRepository.findById(211L)).thenReturn(Optional.of(oldOrder));
+    when(orderRepository.findByIdForUpdate(211L)).thenReturn(Optional.of(oldOrder));
 
     CreateReturnRequest request =
         CreateReturnRequest.builder()
@@ -213,7 +215,7 @@ class ReturnsServiceTest {
             .paymentMethod("COD")
             .completedAt(LocalDateTime.now().minusDays(2))
             .build();
-    when(orderRepository.findById(212L)).thenReturn(Optional.of(codOrder));
+    when(orderRepository.findByIdForUpdate(212L)).thenReturn(Optional.of(codOrder));
     when(returnRequestRepository.existsByOrder_OrderIdAndStatusIn(eq(212L), anyCollection()))
         .thenReturn(false);
 
@@ -247,7 +249,7 @@ class ReturnsServiceTest {
             .paymentMethod("COD")
             .completedAt(LocalDateTime.now().minusDays(2))
             .build();
-    when(orderRepository.findById(212L)).thenReturn(Optional.of(codOrder));
+    when(orderRepository.findByIdForUpdate(212L)).thenReturn(Optional.of(codOrder));
     when(returnRequestRepository.existsByOrder_OrderIdAndStatusIn(eq(212L), anyCollection()))
         .thenReturn(false);
 
@@ -285,7 +287,7 @@ class ReturnsServiceTest {
       "Tạo yêu cầu đổi trả cho sản phẩm thứ 2 thành công khi sản phẩm thứ 1 đã có phiếu hoàn")
   void createReturn_SecondItem_Success() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
-    when(orderRepository.findById(210L)).thenReturn(Optional.of(testOrder));
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
 
     ReturnRequest firstItemReturn =
         ReturnRequest.builder()
@@ -344,7 +346,7 @@ class ReturnsServiceTest {
   @DisplayName("Tạo yêu cầu đổi trả thành công khi yêu cầu trước đó đã bị bác bỏ (REJECTED)")
   void createReturn_AfterRejected_Success() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
-    when(orderRepository.findById(210L)).thenReturn(Optional.of(testOrder));
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
 
     ReturnRequest rejectedReturn =
         ReturnRequest.builder()
@@ -416,7 +418,7 @@ class ReturnsServiceTest {
             .status("PENDING")
             .build();
 
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
 
     ProductVariant variant = ProductVariant.builder().variantId(101L).sku("IP15PM-256-TI").build();
     when(productVariantRepository.findById(101L)).thenReturn(Optional.of(variant));
@@ -460,6 +462,8 @@ class ReturnsServiceTest {
     assertThat(response.getInventoryRestock().getRestockedItems().get(0).getNewAvailableQty())
         .isEqualTo(4);
 
+    verify(returnRequestRepository).findByIdForUpdate(35L);
+    verify(returnRequestRepository, never()).findById(anyLong());
     verify(returnRequestRepository, times(1)).saveAndFlush(pendingReturn);
     verify(inventoryRepository, times(1))
         .increaseQuantityAtomic(eq(101L), eq(1), any(LocalDateTime.class));
@@ -481,7 +485,7 @@ class ReturnsServiceTest {
             .requestedBy(testUser)
             .status("PENDING")
             .build();
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
 
     InspectReturnRequest request =
         InspectReturnRequest.builder()
@@ -522,7 +526,7 @@ class ReturnsServiceTest {
             .requestedBy(testUser)
             .status("PENDING")
             .build();
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
 
     // Yêu cầu hoàn thêm 15.000.000đ (20tr + 15tr = 35tr > 29.99tr)
     InspectReturnRequest request =
@@ -556,7 +560,7 @@ class ReturnsServiceTest {
             .requestedBy(testUser)
             .status("PENDING")
             .build();
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
     when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(210L)))
         .thenReturn(List.of(pendingReturn));
 
@@ -597,7 +601,7 @@ class ReturnsServiceTest {
             .requestedBy(testUser)
             .status("PENDING")
             .build();
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
 
     ProductVariant variant101 = ProductVariant.builder().variantId(101L).build();
     OrderItem orderItem =
@@ -637,7 +641,7 @@ class ReturnsServiceTest {
             .status("PENDING")
             .build();
 
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(pendingReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(pendingReturn));
 
     InspectReturnRequest request =
         InspectReturnRequest.builder()
@@ -655,6 +659,8 @@ class ReturnsServiceTest {
 
     verifyNoInteractions(inventoryRepository);
     verifyNoInteractions(paymentRepository);
+    verify(returnRequestRepository).findByIdForUpdate(35L);
+    verify(returnRequestRepository, never()).findById(anyLong());
     verify(returnRequestRepository, times(1)).saveAndFlush(pendingReturn);
     verify(orderStatusHistoryRepository, times(1)).save(any(OrderStatusHistory.class));
     verify(notificationRepository, times(1)).save(any(Notification.class));
@@ -669,7 +675,7 @@ class ReturnsServiceTest {
 
     ReturnRequest approvedReturn = ReturnRequest.builder().returnId(35L).status("APPROVED").build();
 
-    when(returnRequestRepository.findById(35L)).thenReturn(Optional.of(approvedReturn));
+    when(returnRequestRepository.findByIdForUpdate(35L)).thenReturn(Optional.of(approvedReturn));
 
     InspectReturnRequest request =
         InspectReturnRequest.builder()
@@ -684,6 +690,12 @@ class ReturnsServiceTest {
             e ->
                 assertThat(((AppException) e).getErrorCode())
                     .isEqualTo(ErrorCode.RETURN_ALREADY_PROCESSED));
+
+    verify(returnRequestRepository).findByIdForUpdate(35L);
+    verify(returnRequestRepository, never()).findById(anyLong());
+    verify(returnRequestRepository, never()).saveAndFlush(any());
+    verifyNoInteractions(inventoryRepository);
+    verifyNoInteractions(paymentRepository);
   }
 
   @Test
@@ -766,7 +778,7 @@ class ReturnsServiceTest {
                 "[{\"variantId\":101,\"productName\":\"SP1\",\"sku\":\"SKU-1\",\"quantity\":1,\"unitPrice\":18000000}]")
             .status("PENDING")
             .build();
-    when(returnRequestRepository.findById(1010L)).thenReturn(Optional.of(firstReturn));
+    when(returnRequestRepository.findByIdForUpdate(1010L)).thenReturn(Optional.of(firstReturn));
     // Simulate DB flush visibility: query returns the current return after saveAndFlush mutated it to APPROVED
     when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(300L)))
         .thenAnswer(inv -> List.of(firstReturn));
@@ -786,7 +798,7 @@ class ReturnsServiceTest {
 
     // Customer creates second return for remaining 40% item
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
-    when(orderRepository.findById(300L)).thenReturn(Optional.of(order30M));
+    when(orderRepository.findByIdForUpdate(300L)).thenReturn(Optional.of(order30M));
     ReturnRequest secondReturn =
         ReturnRequest.builder()
             .returnId(1011L)
@@ -818,7 +830,7 @@ class ReturnsServiceTest {
                 .build());
     assertThat(createdSecond.getReturnId()).isEqualTo(1011L);
 
-    when(returnRequestRepository.findById(1011L)).thenReturn(Optional.of(secondReturn));
+    when(returnRequestRepository.findByIdForUpdate(1011L)).thenReturn(Optional.of(secondReturn));
     when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(300L)))
         .thenAnswer(inv -> List.of(secondReturn, firstReturn));
 
@@ -871,7 +883,7 @@ class ReturnsServiceTest {
   @DisplayName("createReturn dọn phiên upload evidenceUploadIds khi tokenRedisService có mặt")
   void createReturn_withEvidenceUploadIds_cleansUpRedisUploadSessions() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
-    when(orderRepository.findById(210L)).thenReturn(Optional.of(testOrder));
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
     when(returnRequestRepository.existsByOrder_OrderIdAndStatusIn(eq(210L), anyCollection()))
         .thenReturn(false);
 

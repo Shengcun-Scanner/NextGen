@@ -23,19 +23,20 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.function.Supplier;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Slf4j
 @Service
 public class StorageFileService {
 
   private static final Set<String> ALLOWED_MIME_TYPES =
-      Set.of("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif", "image/svg+xml");
+      Set.of("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif");
 
   /** Mỗi đánh giá tối đa 5 ảnh (API 12.2). */
   public static final int MAX_REVIEW_IMAGES = 5;
@@ -56,8 +57,7 @@ public class StorageFileService {
           "image/jpg", "jpg",
           "image/png", "png",
           "image/webp", "webp",
-          "image/gif", "gif",
-          "image/svg+xml", "svg");
+          "image/gif", "gif");
 
   private final MinioStorageService minioStorageService;
   private final TokenRedisService tokenRedisService;
@@ -66,6 +66,9 @@ public class StorageFileService {
   private final ProductRepository productRepository;
   private final ProductImageRepository productImageRepository;
   private final BrandRepository brandRepository;
+
+  @Autowired(required = false)
+  private TransactionTemplate transactionTemplate;
 
   @Autowired
   public StorageFileService(
@@ -184,7 +187,7 @@ public class StorageFileService {
             ErrorCode.STORAGE_INVALID_FILE,
             "Định dạng ảnh không hợp lệ ("
                 + file.getContentType()
-                + "). Chỉ chấp nhận JPEG, PNG, WEBP, GIF, SVG.");
+                + "). Chỉ chấp nhận JPEG, PNG, WEBP, GIF.");
       }
 
       long maxBytes = minioProperties.getMaxFileSizeBytes();
@@ -257,7 +260,6 @@ public class StorageFileService {
     return responses;
   }
 
-  @Transactional(rollbackFor = Exception.class)
   public StorageFileResponse confirmUpload(ConfirmUploadRequest request) {
     String uploadId = request.getUploadId().trim();
     String requestedObjectKey = request.getObjectKey().trim();
@@ -294,142 +296,200 @@ public class StorageFileService {
       throw new AppException(ErrorCode.INVALID_REQUEST, "objectKey không khớp với phiên tải ảnh.");
     }
 
-    if (session.getPresignedExpiresAtMillis() != null
-        && session.getPresignedExpiresAtMillis() < System.currentTimeMillis()) {
-      tokenRedisService.removePendingUpload(uploadId);
-      tokenRedisService.deleteUploadSession(uploadId);
-      minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
-      throw new AppException(ErrorCode.STORAGE_UPLOAD_EXPIRED);
-    }
-
-    Optional<MinioStorageService.ObjectMetadata> statOpt =
-        minioStorageService.statObject(session.getBucket(), session.getObjectKey());
-    if (statOpt.isEmpty()) {
-      tokenRedisService.removePendingUpload(uploadId);
-      tokenRedisService.deleteUploadSession(uploadId);
-      throw new AppException(ErrorCode.STORAGE_OBJECT_NOT_UPLOADED);
-    }
-
-    MinioStorageService.ObjectMetadata stat = statOpt.get();
-    if (stat.size() <= 0 || stat.size() > minioProperties.getMaxFileSizeBytes()) {
-      minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
-      tokenRedisService.removePendingUpload(uploadId);
-      tokenRedisService.deleteUploadSession(uploadId);
+    if (!tokenRedisService.tryClaimUploadConfirm(uploadId)) {
       throw new AppException(
-          ErrorCode.STORAGE_INVALID_FILE, "Kích thước tệp thực tế trên MinIO không hợp lệ.");
+          ErrorCode.STORAGE_SESSION_INVALID,
+          "Phiên tải ảnh đang được xử lý bởi một yêu cầu khác.");
     }
 
-    byte[] header =
-        minioStorageService.readObjectHeader(session.getBucket(), session.getObjectKey(), 16);
-    if (!isValidImageMagicBytes(header, session.getContentType())) {
-      minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
+    try {
+      if (session.getPresignedExpiresAtMillis() != null
+          && session.getPresignedExpiresAtMillis() < System.currentTimeMillis()) {
+        tokenRedisService.removePendingUpload(uploadId);
+        tokenRedisService.deleteUploadSession(uploadId);
+        minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
+        throw new AppException(ErrorCode.STORAGE_UPLOAD_EXPIRED);
+      }
+
+      Optional<MinioStorageService.ObjectMetadata> statOpt =
+          minioStorageService.statObject(session.getBucket(), session.getObjectKey());
+      if (statOpt.isEmpty()) {
+        tokenRedisService.removePendingUpload(uploadId);
+        tokenRedisService.deleteUploadSession(uploadId);
+        throw new AppException(ErrorCode.STORAGE_OBJECT_NOT_UPLOADED);
+      }
+
+      MinioStorageService.ObjectMetadata stat = statOpt.get();
+      if (stat.size() <= 0 || stat.size() > minioProperties.getMaxFileSizeBytes()) {
+        minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
+        tokenRedisService.removePendingUpload(uploadId);
+        tokenRedisService.deleteUploadSession(uploadId);
+        throw new AppException(
+            ErrorCode.STORAGE_INVALID_FILE, "Kích thước tệp thực tế trên MinIO không hợp lệ.");
+      }
+
+      byte[] header =
+          minioStorageService.readObjectHeader(session.getBucket(), session.getObjectKey(), 16);
+      if (!isValidImageMagicBytes(header, session.getContentType())) {
+        minioStorageService.deleteObject(session.getBucket(), session.getObjectKey());
+        tokenRedisService.removePendingUpload(uploadId);
+        tokenRedisService.deleteUploadSession(uploadId);
+        throw new AppException(
+            ErrorCode.STORAGE_INVALID_FILE,
+            "Tệp tải lên không khớp định dạng ảnh hợp lệ (sai magic bytes).");
+      }
+
       tokenRedisService.removePendingUpload(uploadId);
-      tokenRedisService.deleteUploadSession(uploadId);
-      throw new AppException(
-          ErrorCode.STORAGE_INVALID_FILE,
-          "Tệp tải lên không khớp định dạng ảnh hợp lệ (sai magic bytes).");
-    }
+      session.setActualSize(stat.size());
+      session.setEtag(stat.etag());
 
-    tokenRedisService.removePendingUpload(uploadId);
-    session.setActualSize(stat.size());
-    session.setEtag(stat.etag());
+      String fileUrl = minioStorageService.getFileUrl(session.getBucket(), session.getObjectKey());
+      String accessUrl =
+          minioStorageService.getAccessUrl(session.getBucket(), session.getObjectKey());
+      String canonicalUrl =
+          session.getCanonicalUrl() != null
+              ? session.getCanonicalUrl()
+              : minioStorageService.buildCanonicalUrl(session.getBucket(), session.getObjectKey());
 
-    String fileUrl = minioStorageService.getFileUrl(session.getBucket(), session.getObjectKey());
-    String accessUrl =
-        minioStorageService.getAccessUrl(session.getBucket(), session.getObjectKey());
-    String canonicalUrl =
-        session.getCanonicalUrl() != null
-            ? session.getCanonicalUrl()
-            : minioStorageService.buildCanonicalUrl(session.getBucket(), session.getObjectKey());
+      // Nhánh 1: Có brandId (Attach thẳng vào Brand)
+      if (session.getBrandId() != null && brandRepository != null) {
+        String oldLogoUrl =
+            executeInTransaction(
+                () -> {
+                  Brand brand =
+                      brandRepository
+                          .findById(session.getBrandId())
+                          .orElseThrow(() -> new AppException(ErrorCode.BRAND_NOT_FOUND));
 
-    // Nhánh 1: Có brandId (Attach thẳng vào Brand)
-    if (session.getBrandId() != null && brandRepository != null) {
-      Brand brand =
-          brandRepository
-              .findById(session.getBrandId())
-              .orElseThrow(() -> new AppException(ErrorCode.BRAND_NOT_FOUND));
+                  String previousLogoUrl = brand.getLogoUrl();
+                  brand.setLogoUrl(canonicalUrl);
+                  brand.setUpdatedAt(LocalDateTime.now());
+                  brandRepository.save(brand);
+                  return previousLogoUrl;
+                });
 
-      String oldLogoUrl = brand.getLogoUrl();
-      brand.setLogoUrl(canonicalUrl);
-      brand.setUpdatedAt(LocalDateTime.now());
-      brandRepository.save(brand);
+        session.setStatus(UploadSessionData.STATUS_ATTACHED);
+        try {
+          tokenRedisService.deleteUploadSession(uploadId);
+          deleteReplacedUrlObject(session.getBucket(), oldLogoUrl, session.getObjectKey());
+        } catch (Exception e) {
+          log.error("Lỗi khi dọn dẹp logo cũ hoặc phiên Redis sau khi lưu thương hiệu", e);
+        }
 
-      session.setStatus(UploadSessionData.STATUS_ATTACHED);
-      runAfterCommit(
-          () -> {
-            tokenRedisService.deleteUploadSession(uploadId);
-            deleteReplacedUrlObjectAfterCommit(
-                session.getBucket(), oldLogoUrl, session.getObjectKey());
-          });
+        return StorageFileResponse.builder()
+            .uploadId(uploadId)
+            .brandId(session.getBrandId())
+            .bucket(session.getBucket())
+            .objectKey(session.getObjectKey())
+            .originalFileName(session.getOriginalFileName())
+            .contentType(session.getContentType())
+            .fileSize(stat.size())
+            .etag(stat.etag())
+            .canonicalUrl(canonicalUrl)
+            .accessUrl(accessUrl)
+            .imageUrl(fileUrl)
+            .status(UploadSessionData.STATUS_ATTACHED)
+            .build();
+      }
 
-      return StorageFileResponse.builder()
-          .uploadId(uploadId)
-          .brandId(session.getBrandId())
-          .bucket(session.getBucket())
-          .objectKey(session.getObjectKey())
-          .originalFileName(session.getOriginalFileName())
-          .contentType(session.getContentType())
-          .fileSize(stat.size())
-          .etag(stat.etag())
-          .canonicalUrl(canonicalUrl)
-          .accessUrl(accessUrl)
-          .imageUrl(fileUrl)
-          .status(UploadSessionData.STATUS_ATTACHED)
-          .build();
-    }
+      // Nhánh 2: Có productId (Lưu ProductImage)
+      if (session.getProductId() != null) {
+        boolean isPrimary = Boolean.TRUE.equals(request.getIsPrimary());
+        ProductImage savedImage =
+            executeInTransaction(
+                () -> {
+                  Product product =
+                      productRepository
+                          .findById(session.getProductId())
+                          .orElseThrow(
+                              () ->
+                                  new AppException(
+                                      ErrorCode.PRODUCT_NOT_FOUND,
+                                      "Không tìm thấy sản phẩm có ID "
+                                          + session.getProductId()
+                                          + "!"));
 
-    // Nhánh 2: Có productId (Lưu ProductImage)
-    if (session.getProductId() != null) {
-      Product product =
-          productRepository
-              .findById(session.getProductId())
-              .orElseThrow(
-                  () ->
-                      new AppException(
-                          ErrorCode.PRODUCT_NOT_FOUND,
-                          "Không tìm thấy sản phẩm có ID " + session.getProductId() + "!"));
+                  if (isPrimary) {
+                    productImageRepository.clearPrimaryByProductId(product.getProductId());
+                  }
+
+                  Integer resolvedOrder = request.getSortOrder();
+                  if (resolvedOrder == null) {
+                    resolvedOrder =
+                        (int) productImageRepository.countByProduct_ProductId(product.getProductId())
+                            + 1;
+                  }
+
+                  ProductImage persistedImage =
+                      productImageRepository.save(
+                          ProductImage.builder()
+                              .product(product)
+                              .imageUrl(fileUrl)
+                              .bucket(session.getBucket())
+                              .objectKey(session.getObjectKey())
+                              .originalFileName(session.getOriginalFileName())
+                              .contentType(session.getContentType())
+                              .fileSize(stat.size())
+                              .etag(stat.etag())
+                              .isPrimary(isPrimary)
+                              .displayOrder(resolvedOrder)
+                              .build());
+
+                  if (isPrimary
+                      || product.getThumbnailUrl() == null
+                      || product.getThumbnailUrl().isBlank()) {
+                    product.setThumbnailUrl(fileUrl);
+                    productRepository.save(product);
+                  }
+                  return persistedImage;
+                });
+
+        session.setStatus(UploadSessionData.STATUS_COMPLETED);
+        try {
+          tokenRedisService.deleteUploadSession(uploadId);
+        } catch (Exception e) {
+          log.error("Lỗi khi xóa phiên Redis sau khi lưu ảnh sản phẩm", e);
+        }
+
+        return StorageFileResponse.builder()
+            .uploadId(uploadId)
+            .imageId(savedImage.getImageId())
+            .productId(session.getProductId())
+            .imageUrl(fileUrl)
+            .canonicalUrl(canonicalUrl)
+            .accessUrl(accessUrl)
+            .bucket(session.getBucket())
+            .objectKey(session.getObjectKey())
+            .originalFileName(session.getOriginalFileName())
+            .contentType(session.getContentType())
+            .fileSize(stat.size())
+            .etag(stat.etag())
+            .isPrimary(isPrimary)
+            .sortOrder(savedImage.getDisplayOrder())
+            .status(UploadSessionData.STATUS_COMPLETED)
+            .build();
+      }
+
+      // Nhánh 4: Upload trước (brandId == null && categoryId == null && productId == null)
+      session.setStatus(UploadSessionData.STATUS_COMPLETED);
+      long ttlHours = Math.max(1, minioProperties.getCompletedSessionTtlHours());
+      if (isReviewSession) {
+        // Ảnh đánh giá: hết hạn mà khách chưa gửi đánh giá thì job dọn dẹp xóa ảnh khỏi MinIO.
+        // Phiên giữ thêm 30 phút để job còn đọc được bucket / objectKey khi đến hạn.
+        tokenRedisService.saveUploadSession(
+            uploadId, session, Duration.ofHours(ttlHours).plusMinutes(30));
+        tokenRedisService.addPendingUpload(
+            uploadId, System.currentTimeMillis() + Duration.ofHours(ttlHours).toMillis());
+      } else {
+        tokenRedisService.saveUploadSession(uploadId, session, Duration.ofHours(ttlHours));
+      }
 
       boolean isPrimary = Boolean.TRUE.equals(request.getIsPrimary());
-      if (isPrimary) {
-        productImageRepository.clearPrimaryByProductId(product.getProductId());
-      }
-
-      Integer resolvedOrder = request.getSortOrder();
-      if (resolvedOrder == null) {
-        resolvedOrder =
-            (int) productImageRepository.countByProduct_ProductId(product.getProductId()) + 1;
-      }
-
-      ProductImage savedImage =
-          productImageRepository.save(
-              ProductImage.builder()
-                  .product(product)
-                  .imageUrl(fileUrl)
-                  .bucket(session.getBucket())
-                  .objectKey(session.getObjectKey())
-                  .originalFileName(session.getOriginalFileName())
-                  .contentType(session.getContentType())
-                  .fileSize(stat.size())
-                  .etag(stat.etag())
-                  .isPrimary(isPrimary)
-                  .displayOrder(resolvedOrder)
-                  .build());
-
-      if (isPrimary || product.getThumbnailUrl() == null || product.getThumbnailUrl().isBlank()) {
-        product.setThumbnailUrl(fileUrl);
-        productRepository.save(product);
-      }
-
-      session.setStatus(UploadSessionData.STATUS_COMPLETED);
-      runAfterCommit(() -> tokenRedisService.deleteUploadSession(uploadId));
-
       return StorageFileResponse.builder()
           .uploadId(uploadId)
-          .imageId(savedImage.getImageId())
-          .productId(session.getProductId())
           .imageUrl(fileUrl)
-          .canonicalUrl(canonicalUrl)
           .accessUrl(accessUrl)
+          .canonicalUrl(canonicalUrl)
           .bucket(session.getBucket())
           .objectKey(session.getObjectKey())
           .originalFileName(session.getOriginalFileName())
@@ -437,41 +497,13 @@ public class StorageFileService {
           .fileSize(stat.size())
           .etag(stat.etag())
           .isPrimary(isPrimary)
-          .sortOrder(resolvedOrder)
+          .sortOrder(request.getSortOrder())
           .status(UploadSessionData.STATUS_COMPLETED)
           .build();
+    } catch (RuntimeException ex) {
+      tokenRedisService.releaseUploadConfirmClaim(uploadId);
+      throw ex;
     }
-
-    // Nhánh 4: Upload trước (brandId == null && categoryId == null && productId == null)
-    session.setStatus(UploadSessionData.STATUS_COMPLETED);
-    long ttlHours = Math.max(1, minioProperties.getCompletedSessionTtlHours());
-    if (isReviewSession) {
-      // Ảnh đánh giá: hết hạn mà khách chưa gửi đánh giá thì job dọn dẹp xóa ảnh khỏi MinIO.
-      // Phiên giữ thêm 30 phút để job còn đọc được bucket / objectKey khi đến hạn.
-      tokenRedisService.saveUploadSession(
-          uploadId, session, Duration.ofHours(ttlHours).plusMinutes(30));
-      tokenRedisService.addPendingUpload(
-          uploadId, System.currentTimeMillis() + Duration.ofHours(ttlHours).toMillis());
-    } else {
-      tokenRedisService.saveUploadSession(uploadId, session, Duration.ofHours(ttlHours));
-    }
-
-    boolean isPrimary = Boolean.TRUE.equals(request.getIsPrimary());
-    return StorageFileResponse.builder()
-        .uploadId(uploadId)
-        .imageUrl(fileUrl)
-        .accessUrl(accessUrl)
-        .canonicalUrl(canonicalUrl)
-        .bucket(session.getBucket())
-        .objectKey(session.getObjectKey())
-        .originalFileName(session.getOriginalFileName())
-        .contentType(session.getContentType())
-        .fileSize(stat.size())
-        .etag(stat.etag())
-        .isPrimary(isPrimary)
-        .sortOrder(request.getSortOrder())
-        .status(UploadSessionData.STATUS_COMPLETED)
-        .build();
   }
 
   /**
@@ -593,7 +625,7 @@ public class StorageFileService {
     runAfterCommit(
         () -> {
           tokenRedisService.deleteUploadSession(logoUploadId.trim());
-          deleteReplacedUrlObjectAfterCommit(bucket, oldLogoUrl, session.getObjectKey());
+          deleteReplacedUrlObject(bucket, oldLogoUrl, session.getObjectKey());
         });
 
     return canonicalUrl;
@@ -709,10 +741,6 @@ public class StorageFileService {
               && header[9] == 'E'
               && header[10] == 'B'
               && header[11] == 'P';
-      case "image/svg+xml" -> {
-        String snippet = new String(header, 0, Math.min(header.length, 32)).toLowerCase();
-        yield snippet.contains("<svg") || snippet.contains("<?xml");
-      }
       default -> false;
     };
   }
@@ -751,15 +779,21 @@ public class StorageFileService {
     return name;
   }
 
-  private void deleteReplacedUrlObjectAfterCommit(
-      String bucket, String oldLogoUrl, String newObjectKey) {
+  private void deleteReplacedUrlObject(String bucket, String oldLogoUrl, String newObjectKey) {
     if (oldLogoUrl == null || oldLogoUrl.isBlank()) {
       return;
     }
     String oldObjectKey = minioStorageService.extractObjectKey(bucket, oldLogoUrl);
     if (oldObjectKey != null && !oldObjectKey.equalsIgnoreCase(newObjectKey)) {
-      runAfterCommit(() -> minioStorageService.deleteObject(bucket, oldObjectKey));
+      minioStorageService.deleteObject(bucket, oldObjectKey);
     }
+  }
+
+  private <T> T executeInTransaction(Supplier<T> action) {
+    if (transactionTemplate != null) {
+      return transactionTemplate.execute(status -> action.get());
+    }
+    return action.get();
   }
 
   private void runAfterCommit(Runnable action) {

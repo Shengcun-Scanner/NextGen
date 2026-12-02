@@ -105,7 +105,7 @@ public class ReturnsService {
 
     Order order =
         orderRepository
-            .findById(request.getOrderId())
+            .findByIdForUpdate(request.getOrderId())
             .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
 
     // 1. Phải thuộc sở hữu của user đang đăng nhập
@@ -359,7 +359,7 @@ public class ReturnsService {
 
     ReturnRequest returnRequest =
         returnRequestRepository
-            .findById(id)
+            .findByIdForUpdate(id)
             .orElseThrow(() -> new AppException(ErrorCode.RETURN_NOT_FOUND));
 
     // Kiểm tra xem yêu cầu đã thẩm định chưa
@@ -561,7 +561,14 @@ public class ReturnsService {
       User currentUser,
       LocalDateTime now) {
     List<RestockedItemResponse> restockedList = new ArrayList<>();
-    for (RestockItemRequest item : restockItems) {
+    List<RestockItemRequest> sortedRestockItems =
+        restockItems.stream()
+            .sorted(
+                Comparator.comparing(
+                    RestockItemRequest::getVariantId,
+                    Comparator.nullsLast(Comparator.naturalOrder())))
+            .toList();
+    for (RestockItemRequest item : sortedRestockItems) {
       ProductVariant variant =
           productVariantRepository
               .findById(item.getVariantId())
@@ -583,9 +590,9 @@ public class ReturnsService {
       int qtyBefore = inventory.getOnHandQty();
       int qtyRestock = item.getQuantity();
       int qtyAfter = qtyBefore + qtyRestock;
+      int newAvailableQty = Math.max(0, qtyAfter - inventory.getReservedQty());
 
       inventoryRepository.increaseQuantityAtomic(variant.getVariantId(), qtyRestock, now);
-      inventory.setQuantity(qtyAfter);
 
       InventoryTransaction txn =
           InventoryTransaction.builder()
@@ -616,8 +623,8 @@ public class ReturnsService {
               .variantId(variant.getVariantId())
               .sku(variant.getSku())
               .quantityRestocked(qtyRestock)
-              .newOnHandQty(inventory.getOnHandQty())
-              .newAvailableQty(inventory.getAvailableQty())
+              .newOnHandQty(qtyAfter)
+              .newAvailableQty(newAvailableQty)
               .build());
     }
     return restockedList;

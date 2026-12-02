@@ -7,10 +7,12 @@ import static org.mockito.Mockito.*;
 
 import com.wedbackendservice.nextgen.core.outbox.entity.OutboxEvent;
 import com.wedbackendservice.nextgen.core.outbox.repository.OutboxEventRepository;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.InOrder;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -105,5 +107,21 @@ class OutboxPublisherSchedulerTest {
     assertThat(evt2.getRetryCount()).isEqualTo(5);
     assertThat(evt2.getStatus()).isEqualTo("FAILED");
     verify(outboxEventRepository, times(2)).save(any());
+  }
+
+  @Test
+  void releasesStaleProcessingEventsBeforeFetchingPending() {
+    when(outboxEventRepository.releaseStaleProcessing(any(LocalDateTime.class))).thenReturn(2);
+    when(outboxEventRepository.findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50)))
+        .thenReturn(List.of());
+
+    scheduler.publishPendingOutboxEvents();
+
+    InOrder inOrder = inOrder(outboxEventRepository);
+    inOrder.verify(outboxEventRepository).releaseStaleProcessing(any(LocalDateTime.class));
+    inOrder
+        .verify(outboxEventRepository)
+        .findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
+    verifyNoInteractions(kafkaTemplate);
   }
 }

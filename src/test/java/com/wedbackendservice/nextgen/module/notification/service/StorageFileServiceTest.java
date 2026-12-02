@@ -63,6 +63,7 @@ class StorageFileServiceTest {
             productRepository,
             productImageRepository);
     adminUser = User.builder().userId(1L).role(Role.ADMIN).email("admin@nextgen.vn").build();
+    lenient().when(tokenRedisService.tryClaimUploadConfirm(anyString())).thenReturn(true);
   }
 
   @Test

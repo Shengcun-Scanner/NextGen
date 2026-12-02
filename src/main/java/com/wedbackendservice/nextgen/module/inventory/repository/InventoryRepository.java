@@ -31,7 +31,12 @@ public interface InventoryRepository
 
   List<Inventory> findByVariant_Product_ProductIdIn(Collection<Long> productIds);
 
-  @Query("SELECT i FROM Inventory i WHERE i.quantity > 0")
+  @Query(
+      "SELECT i FROM Inventory i "
+          + "JOIN FETCH i.variant v "
+          + "JOIN FETCH v.product p "
+          + "LEFT JOIN FETCH p.category "
+          + "WHERE i.quantity > 0")
   List<Inventory> findWithStockPositive();
 
   @Modifying(flushAutomatically = true)

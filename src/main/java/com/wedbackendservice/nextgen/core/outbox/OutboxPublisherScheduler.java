@@ -28,6 +28,13 @@ public class OutboxPublisherScheduler {
 
   @Scheduled(fixedDelay = 1500)
   public void publishPendingOutboxEvents() {
+    Integer released =
+        runInTx(
+            () -> outboxEventRepository.releaseStaleProcessing(LocalDateTime.now().minusMinutes(2)));
+    if (released != null && released > 0) {
+      log.warn("[OutboxPublisher] Released {} stale PROCESSING outbox events back to PENDING", released);
+    }
+
     List<OutboxEvent> pendingEvents =
         outboxEventRepository.findByStatusOrderByCreatedAtAsc("PENDING", PageRequest.of(0, 50));
     if (pendingEvents.isEmpty()) {

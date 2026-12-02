@@ -91,4 +91,26 @@ class SecurityConfigErrorResponseTest {
     assertThat(lockedResponse.getBody().getError()).isEqualTo("USER_LOCKED");
     assertThat(lockedResponse.getBody().getReason()).isEqualTo("Spam đánh giá");
   }
+
+  @Test
+  void corsConfigurationSource_gatesLocalhostPatternsByConfig() {
+    securityConfig.allowLocalhostPatterns = true;
+    var enabledSource =
+        securityConfig.corsConfigurationSource(java.util.List.of("https://shop.nextgen.vn"));
+    var enabledConfig =
+        enabledSource.getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/products"));
+    assertThat(enabledConfig).isNotNull();
+    assertThat(enabledConfig.getAllowedOrigins()).containsExactly("https://shop.nextgen.vn");
+    assertThat(enabledConfig.getAllowedOriginPatterns())
+        .containsExactly("http://localhost:*", "http://127.0.0.1:*");
+
+    securityConfig.allowLocalhostPatterns = false;
+    var disabledSource =
+        securityConfig.corsConfigurationSource(java.util.List.of("https://shop.nextgen.vn"));
+    var disabledConfig =
+        disabledSource.getCorsConfiguration(new MockHttpServletRequest("GET", "/api/v1/products"));
+    assertThat(disabledConfig).isNotNull();
+    assertThat(disabledConfig.getAllowedOrigins()).containsExactly("https://shop.nextgen.vn");
+    assertThat(disabledConfig.getAllowedOriginPatterns()).isNullOrEmpty();
+  }
 }

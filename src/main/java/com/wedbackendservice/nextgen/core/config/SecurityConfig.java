@@ -20,6 +20,7 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
@@ -62,6 +63,12 @@ public class SecurityConfig {
 
   @Value("${app.cors.allowed-origins}")
   List<String> allowedOrigins;
+
+  @Value("${app.cors.allow-localhost-patterns:true}")
+  boolean allowLocalhostPatterns = true;
+
+  @Value("${app.swagger.public-enabled:true}")
+  boolean swaggerPublicEnabled = true;
 
   private static final ObjectMapper SECURITY_ERROR_MAPPER = new ObjectMapper();
 
@@ -110,48 +117,56 @@ public class SecurityConfig {
     httpSecurity
         .cors(cors -> cors.configurationSource(corsConfigurationSource(allowedOrigins)))
         .csrf(AbstractHttpConfigurer::disable)
+        .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
         .exceptionHandling(
             ex ->
                 ex.authenticationEntryPoint(authEntryPoint)
                     .accessDeniedHandler(accessDeniedHandler))
         .authorizeHttpRequests(
-            requests ->
+            requests -> {
+              requests
+                  .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR)
+                  .permitAll()
+                  .requestMatchers(HttpMethod.POST, PUBLIC_POST_ENDPOINTS)
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/categories", "/api/v1/categories/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/brands", "/api/v1/brands/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/banners", "/api/v1/banners/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/products", "/api/v1/products/**")
+                  .permitAll()
+                  .requestMatchers(
+                      HttpMethod.GET, "/api/v1/reviews/product/**", "/api/v1/reviews/products/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/faqs", "/api/v1/faqs/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/shipments/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/promotions/**")
+                  .permitAll()
+                  .requestMatchers(HttpMethod.GET, "/api/v1/vouchers/valid")
+                  .permitAll();
+              if (swaggerPublicEnabled) {
                 requests
-                    .dispatcherTypeMatchers(DispatcherType.ASYNC, DispatcherType.ERROR)
-                    .permitAll()
-                    .requestMatchers(HttpMethod.POST, PUBLIC_POST_ENDPOINTS)
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/categories", "/api/v1/categories/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/brands", "/api/v1/brands/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/banners", "/api/v1/banners/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/products", "/api/v1/products/**")
-                    .permitAll()
-                    .requestMatchers(
-                        HttpMethod.GET, "/api/v1/reviews/product/**", "/api/v1/reviews/products/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/faqs", "/api/v1/faqs/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/shipments/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/promotions/**")
-                    .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/v1/vouchers/valid")
-                    .permitAll()
                     .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
-                    .permitAll()
-                    .requestMatchers("/api/v1/admin/**", "/admin/**")
-                    .hasAnyRole("ADMIN", "STAFF")
-                    // Khách đã đăng nhập được tải ảnh đánh giá (storageType = REVIEWS); loại khác
-                    // StorageFileService chỉ cho STAFF / ADMIN
-                    .requestMatchers("/api/v1/storage/**")
-                    .authenticated()
-                    .requestMatchers(HttpMethod.DELETE, "/api/v1/products/*/images/*")
-                    .hasAnyRole("ADMIN", "STAFF")
-                    .anyRequest()
-                    .authenticated())
+                    .permitAll();
+              } else {
+                requests
+                    .requestMatchers("/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
+                    .hasAnyRole("ADMIN", "STAFF");
+              }
+              requests
+                  .requestMatchers("/api/v1/admin/**", "/admin/**")
+                  .hasAnyRole("ADMIN", "STAFF")
+                  // Khách đã đăng nhập được tải ảnh đánh giá (storageType = REVIEWS); loại khác
+                  // StorageFileService chỉ cho STAFF / ADMIN
+                  .requestMatchers("/api/v1/storage/**")
+                  .authenticated()
+                  .anyRequest()
+                  .authenticated();
+            })
         .oauth2ResourceServer(
             o ->
                 o.authenticationEntryPoint(authEntryPoint)
@@ -230,7 +245,10 @@ public class SecurityConfig {
                 .toList()
             : List.of();
     corsConfiguration.setAllowedOrigins(safeOrigins);
-    corsConfiguration.setAllowedOriginPatterns(List.of("http://localhost:*", "http://127.0.0.1:*"));
+    if (allowLocalhostPatterns) {
+      corsConfiguration.setAllowedOriginPatterns(
+          List.of("http://localhost:*", "http://127.0.0.1:*"));
+    }
     corsConfiguration.setAllowCredentials(true);
     corsConfiguration.setAllowedMethods(
         List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));

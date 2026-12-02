@@ -1,6 +1,8 @@
 package com.wedbackendservice.nextgen.module.inventory.service;
 
 import com.wedbackendservice.nextgen.core.event.saga.OrderCreatedEvent;
+import com.wedbackendservice.nextgen.core.exception.AppException;
+import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
 import com.wedbackendservice.nextgen.module.inventory.entity.InventoryTransaction;
 import com.wedbackendservice.nextgen.module.inventory.entity.StockReservation;
@@ -19,6 +21,7 @@ import com.wedbackendservice.nextgen.module.product.repository.ProductVariantRep
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -184,13 +187,26 @@ public class InventoryService {
             orderId, ReservationStatus.RESERVED);
 
     if (!reservations.isEmpty()) {
-      for (StockReservation res : reservations) {
+      List<StockReservation> sortedReservations =
+          reservations.stream()
+              .sorted(
+                  Comparator.comparing(
+                      res -> res.getVariant() != null ? res.getVariant().getVariantId() : null,
+                      Comparator.nullsLast(Comparator.naturalOrder())))
+              .toList();
+      for (StockReservation res : sortedReservations) {
         ProductVariant variant = res.getVariant();
         Inventory inv =
             inventoryRepository.findWithLockByVariantId(variant.getVariantId()).orElse(null);
         int qtyBefore = inv != null ? inv.getOnHandQty() : 0;
-        inventoryRepository.deductStockAndReservedAtomic(
-            variant.getVariantId(), res.getQuantity(), now);
+        int updated =
+            inventoryRepository.deductStockAndReservedAtomic(
+                variant.getVariantId(), res.getQuantity(), now);
+        if (updated == 0) {
+          throw new AppException(
+              ErrorCode.INSUFFICIENT_STOCK,
+              "Không đủ tồn kho vật lý để xuất hàng cho biến thể #" + variant.getVariantId());
+        }
 
         res.setStatus(ReservationStatus.CONFIRMED);
         res.setUpdatedAt(now);
@@ -211,15 +227,27 @@ public class InventoryService {
       }
     } else {
       // Fallback nếu đơn hàng chưa có bản ghi reservation (ví dụ đơn cũ)
-      List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
-      for (OrderItem item : items) {
+      List<OrderItem> sortedItems =
+          orderItemRepository.findByOrderId(orderId).stream()
+              .sorted(
+                  Comparator.comparing(
+                      item -> item.getVariant() != null ? item.getVariant().getVariantId() : null,
+                      Comparator.nullsLast(Comparator.naturalOrder())))
+              .toList();
+      for (OrderItem item : sortedItems) {
         ProductVariant variant = item.getVariant();
         if (variant != null) {
           Inventory inv =
               inventoryRepository.findWithLockByVariantId(variant.getVariantId()).orElse(null);
           int qtyBefore = inv != null ? inv.getOnHandQty() : 0;
-          inventoryRepository.deductStockAndReservedAtomic(
-              variant.getVariantId(), item.getQuantity(), now);
+          int updated =
+              inventoryRepository.deductStockAndReservedAtomic(
+                  variant.getVariantId(), item.getQuantity(), now);
+          if (updated == 0) {
+            throw new AppException(
+                ErrorCode.INSUFFICIENT_STOCK,
+                "Không đủ tồn kho vật lý để xuất hàng cho biến thể #" + variant.getVariantId());
+          }
 
           inventoryTransactionRepository.save(
               InventoryTransaction.builder()

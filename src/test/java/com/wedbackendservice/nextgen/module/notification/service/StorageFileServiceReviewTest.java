@@ -15,6 +15,8 @@ import com.wedbackendservice.nextgen.module.notification.dto.portal.request.Conf
 import com.wedbackendservice.nextgen.module.notification.dto.portal.request.PresignedUploadRequest;
 import com.wedbackendservice.nextgen.module.notification.dto.portal.response.PresignedUploadItemResponse;
 import com.wedbackendservice.nextgen.module.notification.dto.portal.response.StorageFileResponse;
+import com.wedbackendservice.nextgen.module.product.entity.Brand;
+import com.wedbackendservice.nextgen.module.product.repository.BrandRepository;
 import com.wedbackendservice.nextgen.module.product.repository.ProductImageRepository;
 import com.wedbackendservice.nextgen.module.product.repository.ProductRepository;
 import com.wedbackendservice.nextgen.module.user.entity.User;
@@ -135,6 +137,7 @@ class StorageFileServiceReviewTest {
                 .status(UploadSessionData.STATUS_PENDING)
                 .presignedExpiresAtMillis(System.currentTimeMillis() + 60_000L)
                 .build());
+    when(tokenRedisService.tryClaimUploadConfirm("up-1")).thenReturn(true);
     when(minioStorageService.statObject("reviews", key))
         .thenReturn(
             Optional.of(new MinioStorageService.ObjectMetadata(2048L, "etag", "image/jpeg")));
@@ -272,6 +275,7 @@ class StorageFileServiceReviewTest {
                 .status(UploadSessionData.STATUS_PENDING)
                 .presignedExpiresAtMillis(System.currentTimeMillis() + 60_000L)
                 .build());
+    when(tokenRedisService.tryClaimUploadConfirm(upId)).thenReturn(true);
     when(minioStorageService.statObject("reviews", key))
         .thenReturn(Optional.of(new MinioStorageService.ObjectMetadata(4096L, "etag", "image/png")));
     when(minioStorageService.readObjectHeader("reviews", key, 16))
@@ -307,5 +311,122 @@ class StorageFileServiceReviewTest {
 
     verify(minioStorageService, never()).deleteObject(anyString(), anyString());
     verify(tokenRedisService, never()).deleteUploadSession("ret-1");
+  }
+
+  @Test
+  void svgMimeType_isRejectedToPreventStoredXss() {
+    User admin = User.builder().userId(1L).role(Role.ADMIN).build();
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(admin);
+
+    PresignedUploadRequest svgReq =
+        PresignedUploadRequest.builder()
+            .storageType("PRODUCTS")
+            .files(
+                List.of(
+                    PresignedUploadRequest.FileItem.builder()
+                        .fileName("xss.svg")
+                        .contentType("image/svg+xml")
+                        .fileSize(512L)
+                        .build()))
+            .build();
+
+    assertThatThrownBy(() -> storageFileService.generatePresignedUrls(svgReq))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.STORAGE_INVALID_FILE);
+    assertThat(
+            StorageFileService.isValidImageMagicBytes(
+                "<svg onload=alert(1)>".getBytes(), "image/svg+xml"))
+        .isFalse();
+    verifyNoInteractions(minioStorageService);
+  }
+
+  @Test
+  void confirmUpload_rejectsConcurrentDuplicateWhenClaimAlreadyHeld() {
+    when(securityHelper.getCurrentUser()).thenReturn(customer);
+    String key = "users/7/up-dup-anh.jpg";
+    when(tokenRedisService.getUploadSession("up-dup"))
+        .thenReturn(
+            UploadSessionData.builder()
+                .uploadId("up-dup")
+                .ownerId(7L)
+                .storageType("REVIEWS")
+                .bucket("reviews")
+                .objectKey(key)
+                .contentType("image/jpeg")
+                .expectedSize(2048L)
+                .status(UploadSessionData.STATUS_PENDING)
+                .presignedExpiresAtMillis(System.currentTimeMillis() + 60_000L)
+                .build());
+    when(tokenRedisService.tryClaimUploadConfirm("up-dup")).thenReturn(false);
+
+    assertThatThrownBy(
+            () ->
+                storageFileService.confirmUpload(
+                    ConfirmUploadRequest.builder().uploadId("up-dup").objectKey(key).build()))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.STORAGE_SESSION_INVALID);
+
+    verifyNoInteractions(minioStorageService);
+    verify(tokenRedisService, never()).releaseUploadConfirmClaim("up-dup");
+  }
+
+  @Test
+  void confirmUpload_brandLogoReplacement_deletesOldObjectDirectlyAfterTxCommit() {
+    BrandRepository brandRepository = mock(BrandRepository.class);
+    StorageFileService brandStorageService =
+        new StorageFileService(
+            minioStorageService,
+            tokenRedisService,
+            new MinioProperties(),
+            securityHelper,
+            productRepository,
+            productImageRepository,
+            brandRepository);
+
+    User admin = User.builder().userId(1L).role(Role.ADMIN).build();
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(admin);
+
+    String newKey = "brands/5/up-brand-new.png";
+    String oldLogoUrl = "http://localhost:9000/brands/brands/5/old-logo.png";
+    String newCanonicalUrl = "http://localhost:9000/brands/" + newKey;
+
+    when(tokenRedisService.getUploadSession("up-brand"))
+        .thenReturn(
+            UploadSessionData.builder()
+                .uploadId("up-brand")
+                .ownerId(1L)
+                .brandId(5L)
+                .storageType("BRANDS")
+                .bucket("brands")
+                .objectKey(newKey)
+                .canonicalUrl(newCanonicalUrl)
+                .contentType("image/png")
+                .expectedSize(1024L)
+                .status(UploadSessionData.STATUS_PENDING)
+                .presignedExpiresAtMillis(System.currentTimeMillis() + 60_000L)
+                .build());
+    when(tokenRedisService.tryClaimUploadConfirm("up-brand")).thenReturn(true);
+    when(minioStorageService.statObject("brands", newKey))
+        .thenReturn(Optional.of(new MinioStorageService.ObjectMetadata(1024L, "etag", "image/png")));
+    when(minioStorageService.readObjectHeader("brands", newKey, 16))
+        .thenReturn(
+            new byte[] {
+              (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0
+            });
+    when(minioStorageService.extractObjectKey("brands", oldLogoUrl))
+        .thenReturn("brands/5/old-logo.png");
+
+    Brand brand = Brand.builder().brandId(5L).logoUrl(oldLogoUrl).build();
+    when(brandRepository.findById(5L)).thenReturn(Optional.of(brand));
+
+    StorageFileResponse res =
+        brandStorageService.confirmUpload(
+            ConfirmUploadRequest.builder().uploadId("up-brand").objectKey(newKey).build());
+
+    assertThat(res.getStatus()).isEqualTo(UploadSessionData.STATUS_ATTACHED);
+    assertThat(brand.getLogoUrl()).isEqualTo(newCanonicalUrl);
+    verify(brandRepository).save(brand);
+    verify(tokenRedisService).deleteUploadSession("up-brand");
+    verify(minioStorageService).deleteObject("brands", "brands/5/old-logo.png");
   }
 }

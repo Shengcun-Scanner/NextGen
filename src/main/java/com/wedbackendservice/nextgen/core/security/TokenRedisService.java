@@ -8,12 +8,15 @@ import com.wedbackendservice.nextgen.core.dto.session.TokenPair;
 import com.wedbackendservice.nextgen.core.dto.session.UploadSessionData;
 import java.time.Duration;
 import java.util.Date;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
 import java.util.function.LongFunction;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -40,6 +43,12 @@ public class TokenRedisService {
   public static final String STORAGE_PENDING_ZSET = "storage:pending:zset";
   private static final String LOCK_REG_PREFIX = "lock:register:";
   private static final String LOCK_REG_IDENTITY_PREFIX = "lock:reg:identity:";
+  private static final String LOCK_UPLOAD_CONFIRM_PREFIX = "lock:storage:confirm:";
+  private static final Duration UPLOAD_CONFIRM_LOCK_TTL = Duration.ofSeconds(60);
+  private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT =
+      new DefaultRedisScript<>(
+          "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+          Long.class);
   private static final int MAX_FAILED_ATTEMPTS = 5;
   public static final int MAX_OTP_SEND_PER_IP = 10;
   public static final int MAX_OTP_SEND_PER_TARGET = 5;
@@ -197,6 +206,34 @@ public class TokenRedisService {
 
   public void releaseLock(String lockKey) {
     redisTemplate.delete(lockKey);
+  }
+
+  public String tryAcquireDistributedLock(String lockKey, Duration ttl) {
+    if (lockKey == null || lockKey.isBlank() || ttl == null || ttl.isNegative() || ttl.isZero()) {
+      return null;
+    }
+    String token = UUID.randomUUID().toString();
+    return setIfAbsent(lockKey, token, ttl) ? token : null;
+  }
+
+  public void releaseDistributedLock(String lockKey, String token) {
+    if (lockKey == null || lockKey.isBlank() || token == null || token.isBlank()) {
+      return;
+    }
+    redisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(lockKey), token);
+  }
+
+  public boolean tryClaimUploadConfirm(String uploadId) {
+    if (uploadId == null || uploadId.isBlank()) {
+      return false;
+    }
+    return setIfAbsent(LOCK_UPLOAD_CONFIRM_PREFIX + uploadId, "1", UPLOAD_CONFIRM_LOCK_TTL);
+  }
+
+  public void releaseUploadConfirmClaim(String uploadId) {
+    if (uploadId != null && !uploadId.isBlank()) {
+      delete(LOCK_UPLOAD_CONFIRM_PREFIX + uploadId);
+    }
   }
 
   public boolean acquireRegisterLock(String registrationToken, Duration ttl) {

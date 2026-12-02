@@ -10,7 +10,6 @@ import com.wedbackendservice.nextgen.module.product.service.ProductsService;
 import java.math.BigDecimal;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
-import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
@@ -73,14 +72,5 @@ public class ProductsController {
       @PathVariable Long id, @RequestParam(defaultValue = "4") int limit) {
     return ApiResponse.ok(
         "Lấy sản phẩm liên quan thành công!", productsService.getRelatedProducts(id, limit));
-  }
-
-  /** Xóa ảnh sản phẩm (STAFF / ADMIN) */
-  @PreAuthorize("hasAnyRole('STAFF','ADMIN')")
-  @DeleteMapping("/{productId}/images/{imageId}")
-  public ApiResponse<Void> deleteProductImage(
-      @PathVariable Long productId, @PathVariable Long imageId) {
-    productsService.deleteProductImage(productId, imageId);
-    return ApiResponse.ok("Xóa ảnh sản phẩm thành công!", null);
   }
 }

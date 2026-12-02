@@ -392,6 +392,10 @@ public class AdminReportsService {
 
     // 2. Quét các bản ghi tồn kho có hàng thực tế vật lý (onHandQty > 0)
     List<Inventory> allInventories = inventoryRepository.findWithStockPositive();
+    Set<Long> allowedCategoryIds =
+        categoryId != null && categoryRepository != null
+            ? new HashSet<>(resolveDescendantCategoryIds(categoryId))
+            : null;
     List<SlowMovingItemResponse> slowItems = new ArrayList<>();
     LocalDateTime now = LocalDateTime.now();
 
@@ -403,7 +407,13 @@ public class AdminReportsService {
       if (onHand <= 0) continue; // Chỉ phân tích sản phẩm còn tồn kho
 
       Product product = variant.getProduct();
-      if (!matchesCategory(product, categoryId)) {
+      boolean categoryMatched =
+          allowedCategoryIds != null
+              ? (product != null
+                  && product.getCategory() != null
+                  && allowedCategoryIds.contains(product.getCategory().getCategoryId()))
+              : matchesCategory(product, categoryId);
+      if (!categoryMatched) {
         continue;
       }
       Long vId = variant.getVariantId();
