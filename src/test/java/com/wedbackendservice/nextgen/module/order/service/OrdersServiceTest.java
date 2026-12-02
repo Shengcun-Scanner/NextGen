@@ -1,9 +1,12 @@
 package com.wedbackendservice.nextgen.module.order.service;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.*;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.wedbackendservice.nextgen.core.event.saga.PaymentResultEvent;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
@@ -31,6 +34,7 @@ import com.wedbackendservice.nextgen.module.order.repository.OrderItemRepository
 import com.wedbackendservice.nextgen.module.order.repository.OrderRepository;
 import com.wedbackendservice.nextgen.module.order.repository.OrderStatusHistoryRepository;
 import com.wedbackendservice.nextgen.module.order.repository.ReturnRequestRepository;
+import com.wedbackendservice.nextgen.module.payment.entity.Payment;
 import com.wedbackendservice.nextgen.module.payment.repository.PaymentRepository;
 import com.wedbackendservice.nextgen.module.product.repository.ProductVariantRepository;
 import com.wedbackendservice.nextgen.module.shipment.repository.ShipmentRepository;
@@ -39,10 +43,12 @@ import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
 import com.wedbackendservice.nextgen.module.voucher.repository.PromotionVariantRepository;
 import com.wedbackendservice.nextgen.module.voucher.repository.VoucherRepository;
+import java.math.BigDecimal;
 import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mapstruct.factory.Mappers;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -140,5 +146,76 @@ class OrdersServiceTest {
         .isInstanceOf(AppException.class)
         .extracting(ex -> ((AppException) ex).getErrorCode())
         .isEqualTo(ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void confirmOrderPayment_preservesExistingQrTransactionRefAndGeneratesWhenBlank() {
+    User staff = User.builder().userId(2L).fullName("Staff").role(Role.STAFF).build();
+    when(securityHelper.getCurrentUser()).thenReturn(staff);
+    when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    // Case 1: Existing QR payment already has PAY... transactionRef -> must be preserved
+    Order orderWithQrRef =
+        Order.builder()
+            .orderId(601L)
+            .orderCode("DH601")
+            .status("PENDING_PAYMENT")
+            .paymentStatus("CUSTOMER_NOTIFIED")
+            .paymentMethod("BANK_TRANSFER")
+            .finalAmount(BigDecimal.valueOf(2_500_000))
+            .build();
+    Payment qrPayment =
+        Payment.builder()
+            .paymentId(801L)
+            .order(orderWithQrRef)
+            .paymentMethod("BANK_TRANSFER")
+            .paymentProvider("SIMULATED_QR")
+            .transactionRef("PAY202612020001")
+            .status("CUSTOMER_NOTIFIED")
+            .amount(BigDecimal.valueOf(2_500_000))
+            .build();
+    when(orderRepository.findByIdForUpdate(601L)).thenReturn(Optional.of(orderWithQrRef));
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(601L))
+        .thenReturn(Optional.of(qrPayment));
+
+    ordersService.confirmOrderPayment(601L, "Đã nhận QR");
+
+    assertThat(qrPayment.getTransactionRef()).isEqualTo("PAY202612020001");
+    assertThat(qrPayment.getStatus()).isEqualTo("SUCCESS");
+
+    ArgumentCaptor<PaymentResultEvent> eventCaptor =
+        ArgumentCaptor.forClass(PaymentResultEvent.class);
+    verify(outboxService)
+        .saveEvent(eq("PAYMENT"), eq("DH601"), eq("PaymentSucceeded"), any(), eventCaptor.capture());
+    assertThat(eventCaptor.getValue().getTransactionRef()).isEqualTo("PAY202612020001");
+
+    // Case 2: Existing payment without transactionRef -> generates TXN-...
+    Order orderWithoutRef =
+        Order.builder()
+            .orderId(602L)
+            .orderCode("DH602")
+            .status("PENDING_PAYMENT")
+            .paymentStatus("PENDING")
+            .paymentMethod("BANK_TRANSFER")
+            .finalAmount(BigDecimal.valueOf(1_200_000))
+            .build();
+    Payment blankRefPayment =
+        Payment.builder()
+            .paymentId(802L)
+            .order(orderWithoutRef)
+            .paymentMethod("BANK_TRANSFER")
+            .status("PENDING")
+            .transactionRef("   ")
+            .amount(BigDecimal.valueOf(1_200_000))
+            .build();
+    when(orderRepository.findByIdForUpdate(602L)).thenReturn(Optional.of(orderWithoutRef));
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(602L))
+        .thenReturn(Optional.of(blankRefPayment));
+
+    ordersService.confirmOrderPayment(602L, "Xác nhận tay");
+
+    assertThat(blankRefPayment.getTransactionRef()).startsWith("TXN-");
+    assertThat(blankRefPayment.getStatus()).isEqualTo("SUCCESS");
   }
 }

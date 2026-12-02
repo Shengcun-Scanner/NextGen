@@ -71,7 +71,11 @@ public class PaymentPersistenceAdapter implements PaymentPort {
                     .amount(amount)
                     .build());
     payment.setAmount(amount);
-    payment.setTransactionRef(transactionRef);
+    if ((payment.getTransactionRef() == null || payment.getTransactionRef().isBlank())
+        && transactionRef != null
+        && !transactionRef.isBlank()) {
+      payment.setTransactionRef(transactionRef.trim());
+    }
     payment.setStatus(PaymentStatus.SUCCESS.name());
     payment.setPaidAt(paidAt);
     Payment saved = paymentRepository.save(payment);

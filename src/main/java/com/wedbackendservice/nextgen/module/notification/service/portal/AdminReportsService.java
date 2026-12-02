@@ -19,9 +19,12 @@ import com.wedbackendservice.nextgen.module.product.repository.ProductRepository
 import com.wedbackendservice.nextgen.module.product.repository.ProductVariantRepository;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.DayOfWeek;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.time.temporal.IsoFields;
+import java.time.temporal.TemporalAdjusters;
 import java.util.*;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -608,34 +611,25 @@ public class AdminReportsService {
 
     String safePeriod = StringUtils.hasText(period) ? period.trim().toUpperCase() : "DAY";
 
-    // 1. Tổng hợp tổng số đơn & doanh thu COMPLETED trực tiếp bằng SQL (không tải full entity)
-    List<Object[]> totalsRows = orderRepository.getCompletedOrderTotals();
-    long totalOrders = 0L;
-    BigDecimal totalRevenue = BigDecimal.ZERO;
-    if (totalsRows != null && !totalsRows.isEmpty() && totalsRows.get(0) != null) {
-      Object[] t = totalsRows.get(0);
-      totalOrders = t[0] != null ? ((Number) t[0]).longValue() : 0L;
-      totalRevenue = toBigDecimal(t[1]);
+    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime periodCutoff;
+    if ("WEEK".equalsIgnoreCase(safePeriod)) {
+      periodCutoff =
+          now.minusWeeks(3)
+              .toLocalDate()
+              .with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+              .atStartOfDay();
+    } else if ("MONTH".equalsIgnoreCase(safePeriod)) {
+      periodCutoff = now.minusMonths(5).toLocalDate().withDayOfMonth(1).atStartOfDay();
+    } else {
+      periodCutoff = now.minusDays(6).toLocalDate().atStartOfDay();
     }
 
-    if (totalOrders <= 0L) {
-      return RevenueAnalyticsResponse.builder()
-          .period(safePeriod)
-          .totalRevenue(BigDecimal.ZERO)
-          .totalOrders(0L)
-          .averageOrderValue(BigDecimal.ZERO)
-          .timeline(Collections.emptyList())
-          .byCategory(Collections.emptyList())
-          .byBrand(Collections.emptyList())
-          .build();
-    }
+    LocalDateTime prevMonthStart = now.minusMonths(1).toLocalDate().withDayOfMonth(1).atStartOfDay();
+    LocalDateTime earliest = periodCutoff.isBefore(prevMonthStart) ? periodCutoff : prevMonthStart;
 
-    BigDecimal avgOrderValue =
-        totalRevenue.divide(BigDecimal.valueOf(totalOrders), 0, RoundingMode.HALF_UP);
-    final BigDecimal finalTotalRevenue = totalRevenue;
-
-    // 2. Timeline & MoM growth từ projection [createdAt, finalAmount]
-    List<Object[]> orderDateRows = orderRepository.findCompletedOrderDateAndAmountAfter(null);
+    // 1. Timeline & MoM growth từ projection [createdAt, finalAmount] giới hạn theo earliest
+    List<Object[]> orderDateRows = orderRepository.findCompletedOrderDateAndAmountAfter(earliest);
     if (orderDateRows == null) {
       orderDateRows = Collections.emptyList();
     }
@@ -646,13 +640,12 @@ public class AdminReportsService {
     DateTimeFormatter monthKeyFmt = DateTimeFormatter.ofPattern("yyyy-MM");
 
     Map<String, RevenueAnalyticsResponse.RevenueTimelinePoint> timelineMap = new LinkedHashMap<>();
-    LocalDateTime now = LocalDateTime.now();
 
     if ("WEEK".equalsIgnoreCase(safePeriod)) {
       for (int i = 3; i >= 0; i--) {
         LocalDateTime target = now.minusWeeks(i);
-        int week = target.get(java.time.temporal.IsoFields.WEEK_OF_WEEK_BASED_YEAR);
-        int year = target.get(java.time.temporal.IsoFields.WEEK_BASED_YEAR);
+        int week = target.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
+        int year = target.get(IsoFields.WEEK_BASED_YEAR);
         String key = year + "-W" + (week < 10 ? "0" + week : week);
         String label = "Tuần " + week;
         timelineMap.put(
@@ -663,29 +656,6 @@ public class AdminReportsService {
                 .revenue(BigDecimal.ZERO)
                 .orderCount(0L)
                 .build());
-      }
-
-      for (Object[] row : orderDateRows) {
-        LocalDateTime dt = row[0] instanceof LocalDateTime ldt ? ldt : now;
-        BigDecimal amt = toBigDecimal(row[1]);
-        int week = dt.get(java.time.temporal.IsoFields.WEEK_OF_WEEK_BASED_YEAR);
-        int year = dt.get(java.time.temporal.IsoFields.WEEK_BASED_YEAR);
-        String key = year + "-W" + (week < 10 ? "0" + week : week);
-        String label = "Tuần " + week;
-
-        RevenueAnalyticsResponse.RevenueTimelinePoint pt =
-            timelineMap.computeIfAbsent(
-                key,
-                k ->
-                    RevenueAnalyticsResponse.RevenueTimelinePoint.builder()
-                        .date(key)
-                        .label(label)
-                        .revenue(BigDecimal.ZERO)
-                        .orderCount(0L)
-                        .build());
-
-        pt.setRevenue(pt.getRevenue().add(amt));
-        pt.setOrderCount(pt.getOrderCount() + 1);
       }
     } else if ("MONTH".equalsIgnoreCase(safePeriod)) {
       for (int i = 5; i >= 0; i--) {
@@ -701,27 +671,6 @@ public class AdminReportsService {
                 .orderCount(0L)
                 .build());
       }
-
-      for (Object[] row : orderDateRows) {
-        LocalDateTime dt = row[0] instanceof LocalDateTime ldt ? ldt : now;
-        BigDecimal amt = toBigDecimal(row[1]);
-        String key = dt.format(monthKeyFmt);
-        String label = dt.format(monthFmt);
-
-        RevenueAnalyticsResponse.RevenueTimelinePoint pt =
-            timelineMap.computeIfAbsent(
-                key,
-                k ->
-                    RevenueAnalyticsResponse.RevenueTimelinePoint.builder()
-                        .date(key)
-                        .label(label)
-                        .revenue(BigDecimal.ZERO)
-                        .orderCount(0L)
-                        .build());
-
-        pt.setRevenue(pt.getRevenue().add(amt));
-        pt.setOrderCount(pt.getOrderCount() + 1);
-      }
     } else {
       for (int i = 6; i >= 0; i--) {
         LocalDateTime target = now.minusDays(i);
@@ -736,26 +685,48 @@ public class AdminReportsService {
                 .orderCount(0L)
                 .build());
       }
+    }
 
-      for (Object[] row : orderDateRows) {
-        LocalDateTime dt = row[0] instanceof LocalDateTime ldt ? ldt : now;
-        BigDecimal amt = toBigDecimal(row[1]);
-        String key = dt.format(dateKeyFmt);
-        String label = dt.format(dayFmt);
+    long totalOrders = 0L;
+    BigDecimal totalRevenue = BigDecimal.ZERO;
+    LocalDateTime prevMonthDt = now.minusMonths(1);
+    BigDecimal currentMonthRev = BigDecimal.ZERO;
+    BigDecimal prevMonthRev = BigDecimal.ZERO;
 
-        RevenueAnalyticsResponse.RevenueTimelinePoint pt =
-            timelineMap.computeIfAbsent(
-                key,
-                k ->
-                    RevenueAnalyticsResponse.RevenueTimelinePoint.builder()
-                        .date(key)
-                        .label(label)
-                        .revenue(BigDecimal.ZERO)
-                        .orderCount(0L)
-                        .build());
+    for (Object[] row : orderDateRows) {
+      if (row == null || !(row[0] instanceof LocalDateTime dt)) {
+        continue;
+      }
+      BigDecimal amt = toBigDecimal(row[1]);
 
+      if (dt.getYear() == now.getYear() && dt.getMonth() == now.getMonth()) {
+        currentMonthRev = currentMonthRev.add(amt);
+      } else if (dt.getYear() == prevMonthDt.getYear()
+          && dt.getMonth() == prevMonthDt.getMonth()) {
+        prevMonthRev = prevMonthRev.add(amt);
+      }
+
+      if (dt.isBefore(periodCutoff)) {
+        continue;
+      }
+
+      String key;
+      if ("WEEK".equalsIgnoreCase(safePeriod)) {
+        int week = dt.get(IsoFields.WEEK_OF_WEEK_BASED_YEAR);
+        int year = dt.get(IsoFields.WEEK_BASED_YEAR);
+        key = year + "-W" + (week < 10 ? "0" + week : week);
+      } else if ("MONTH".equalsIgnoreCase(safePeriod)) {
+        key = dt.format(monthKeyFmt);
+      } else {
+        key = dt.format(dateKeyFmt);
+      }
+
+      RevenueAnalyticsResponse.RevenueTimelinePoint pt = timelineMap.get(key);
+      if (pt != null) {
         pt.setRevenue(pt.getRevenue().add(amt));
         pt.setOrderCount(pt.getOrderCount() + 1);
+        totalOrders++;
+        totalRevenue = totalRevenue.add(amt);
       }
     }
 
@@ -765,19 +736,6 @@ public class AdminReportsService {
             .map(Map.Entry::getValue)
             .toList();
 
-    LocalDateTime prevMonthDt = now.minusMonths(1);
-    BigDecimal currentMonthRev = BigDecimal.ZERO;
-    BigDecimal prevMonthRev = BigDecimal.ZERO;
-    for (Object[] row : orderDateRows) {
-      if (!(row[0] instanceof LocalDateTime dt)) continue;
-      BigDecimal rev = toBigDecimal(row[1]);
-      if (dt.getYear() == now.getYear() && dt.getMonth() == now.getMonth()) {
-        currentMonthRev = currentMonthRev.add(rev);
-      } else if (dt.getYear() == prevMonthDt.getYear()
-          && dt.getMonth() == prevMonthDt.getMonth()) {
-        prevMonthRev = prevMonthRev.add(rev);
-      }
-    }
     Double momGrowth = null;
     if (prevMonthRev.compareTo(BigDecimal.ZERO) > 0) {
       double pct =
@@ -787,7 +745,24 @@ public class AdminReportsService {
       momGrowth = Math.round(pct * 10.0) / 10.0;
     }
 
-    // 3. Phân bổ doanh thu theo Danh mục gốc & Thương hiệu từ SQL GROUP BY
+    if (totalOrders <= 0L) {
+      return RevenueAnalyticsResponse.builder()
+          .period(safePeriod)
+          .totalRevenue(BigDecimal.ZERO)
+          .totalOrders(0L)
+          .averageOrderValue(BigDecimal.ZERO)
+          .monthOverMonthGrowthPercent(momGrowth)
+          .timeline(timelineList)
+          .byCategory(Collections.emptyList())
+          .byBrand(Collections.emptyList())
+          .build();
+    }
+
+    BigDecimal avgOrderValue =
+        totalRevenue.divide(BigDecimal.valueOf(totalOrders), 0, RoundingMode.HALF_UP);
+    final BigDecimal finalTotalRevenue = totalRevenue;
+
+    // 2. Phân bổ doanh thu theo Danh mục gốc & Thương hiệu trong đúng periodCutoff
     Map<Long, Category> categoryMap = new HashMap<>();
     if (categoryRepository != null) {
       for (Category cat : categoryRepository.findAll()) {
@@ -798,7 +773,7 @@ public class AdminReportsService {
     }
 
     Map<String, CategoryRevAgg> catMap = new HashMap<>();
-    List<Object[]> catRows = orderItemRepository.aggregateCompletedRevenueByCategory();
+    List<Object[]> catRows = orderItemRepository.aggregateCompletedRevenueByCategoryAfter(periodCutoff);
     if (catRows != null) {
       for (Object[] r : catRows) {
         if (r == null) continue;
@@ -851,7 +826,7 @@ public class AdminReportsService {
             .toList();
 
     Map<String, BrandRevAgg> brandMap = new HashMap<>();
-    List<Object[]> brandRows = orderItemRepository.aggregateCompletedRevenueByBrand();
+    List<Object[]> brandRows = orderItemRepository.aggregateCompletedRevenueByBrandAfter(periodCutoff);
     if (brandRows != null) {
       for (Object[] r : brandRows) {
         if (r == null) continue;

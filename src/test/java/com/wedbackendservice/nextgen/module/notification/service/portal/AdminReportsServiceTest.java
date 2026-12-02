@@ -66,17 +66,15 @@ class AdminReportsServiceTest {
 
   @Test
   void getRevenueAnalytics_usesAggregatedSqlWithoutLoadingOrderEntities() {
-    when(orderRepository.getCompletedOrderTotals())
-        .thenReturn(List.<Object[]>of(new Object[] {2L, BigDecimal.valueOf(30_000_000L)}));
-    when(orderRepository.findCompletedOrderDateAndAmountAfter(null))
+    when(orderRepository.findCompletedOrderDateAndAmountAfter(any(LocalDateTime.class)))
         .thenReturn(
             List.<Object[]>of(
                 new Object[] {LocalDateTime.now(), BigDecimal.valueOf(10_000_000L)},
                 new Object[] {LocalDateTime.now(), BigDecimal.valueOf(20_000_000L)}));
-    when(orderItemRepository.aggregateCompletedRevenueByCategory())
+    when(orderItemRepository.aggregateCompletedRevenueByCategoryAfter(any(LocalDateTime.class)))
         .thenReturn(
             List.<Object[]>of(new Object[] {1L, "Điện thoại", BigDecimal.valueOf(30_000_000L), 2L}));
-    when(orderItemRepository.aggregateCompletedRevenueByBrand())
+    when(orderItemRepository.aggregateCompletedRevenueByBrandAfter(any(LocalDateTime.class)))
         .thenReturn(
             List.<Object[]>of(new Object[] {1L, "Apple", BigDecimal.valueOf(30_000_000L), 2L}));
 
@@ -87,5 +85,45 @@ class AdminReportsServiceTest {
     assertThat(analytics.getByCategory()).hasSize(1);
     assertThat(analytics.getByBrand()).hasSize(1);
     verify(orderRepository, never()).findCompletedOrdersForReports();
+    verify(orderRepository, never()).getCompletedOrderTotals();
+  }
+
+  @Test
+  void getRevenueAnalytics_dayPeriod_excludesOutOfWindowOrdersFromTotalsAndTimeline_whileKeepingMomGrowth() {
+    LocalDateTime now = LocalDateTime.now();
+    LocalDateTime prevMonthOrderDate =
+        now.minusMonths(1).toLocalDate().withDayOfMonth(15).atTime(12, 0);
+
+    when(orderRepository.findCompletedOrderDateAndAmountAfter(any(LocalDateTime.class)))
+        .thenReturn(
+            List.<Object[]>of(
+                new Object[] {prevMonthOrderDate, BigDecimal.valueOf(15_000_000L)},
+                new Object[] {now, BigDecimal.valueOf(10_000_000L)},
+                new Object[] {now, BigDecimal.valueOf(20_000_000L)}));
+    when(orderItemRepository.aggregateCompletedRevenueByCategoryAfter(any(LocalDateTime.class)))
+        .thenReturn(
+            List.<Object[]>of(new Object[] {1L, "Điện thoại", BigDecimal.valueOf(30_000_000L), 2L}));
+    when(orderItemRepository.aggregateCompletedRevenueByBrandAfter(any(LocalDateTime.class)))
+        .thenReturn(
+            List.<Object[]>of(new Object[] {1L, "Apple", BigDecimal.valueOf(30_000_000L), 2L}));
+
+    var analytics = adminReportsService.getRevenueAnalytics("DAY");
+
+    assertThat(analytics.getTotalOrders()).isEqualTo(2L);
+    assertThat(analytics.getTotalRevenue()).isEqualByComparingTo(BigDecimal.valueOf(30_000_000L));
+    assertThat(analytics.getAverageOrderValue())
+        .isEqualByComparingTo(BigDecimal.valueOf(15_000_000L));
+    assertThat(analytics.getTimeline()).hasSize(7);
+    assertThat(analytics.getMonthOverMonthGrowthPercent()).isEqualTo(100.0);
+
+    var earliestCaptor = org.mockito.ArgumentCaptor.forClass(LocalDateTime.class);
+    verify(orderRepository).findCompletedOrderDateAndAmountAfter(earliestCaptor.capture());
+    assertThat(earliestCaptor.getValue())
+        .isEqualTo(now.minusMonths(1).toLocalDate().withDayOfMonth(1).atStartOfDay());
+
+    var cutoffCaptor = org.mockito.ArgumentCaptor.forClass(LocalDateTime.class);
+    verify(orderItemRepository).aggregateCompletedRevenueByCategoryAfter(cutoffCaptor.capture());
+    assertThat(cutoffCaptor.getValue()).isEqualTo(now.minusDays(6).toLocalDate().atStartOfDay());
+    verify(orderItemRepository).aggregateCompletedRevenueByBrandAfter(cutoffCaptor.getValue());
   }
 }

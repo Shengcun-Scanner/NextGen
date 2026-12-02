@@ -28,6 +28,10 @@ public interface ReturnRequestRepository
 
   List<ReturnRequest> findByOrder_OrderIdInOrderByCreatedAtDesc(Collection<Long> orderIds);
 
+  @EntityGraph(attributePaths = {"order", "order.user", "requestedBy", "inspectedBy"})
+  List<ReturnRequest> findByRequestedBy_UserIdOrOrder_User_UserIdOrderByCreatedAtDesc(
+      Long requestedById, Long orderUserId);
+
   @Query("SELECT COUNT(r) FROM ReturnRequest r WHERE r.status = :status")
   long countByStatus(@Param("status") String status);
 

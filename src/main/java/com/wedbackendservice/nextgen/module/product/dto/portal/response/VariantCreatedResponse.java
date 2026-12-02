@@ -19,6 +19,7 @@ public class VariantCreatedResponse {
   Integer ramGb;
   Integer romGb;
   BigDecimal listPrice;
+  BigDecimal salePrice;
   String imageUrl;
   Boolean isActive;
   CreateProductResponse.InventorySummary inventory;

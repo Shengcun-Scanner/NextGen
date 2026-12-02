@@ -24,6 +24,7 @@ import com.wedbackendservice.nextgen.module.payment.enums.PaymentStatus;
 import com.wedbackendservice.nextgen.module.payment.repository.PaymentRepository;
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
+import com.wedbackendservice.nextgen.module.voucher.repository.VoucherRepository;
 import java.math.BigDecimal;
 import java.time.Clock;
 import java.time.LocalDateTime;
@@ -61,6 +62,9 @@ public class PaymentService {
 
   @Autowired(required = false)
   private PortalEventPublisher portalEventPublisher;
+
+  @Autowired(required = false)
+  private VoucherRepository voucherRepository;
 
   @Value("${app.payment.demo-enabled:false}")
   private boolean paymentDemoEnabled = false;
@@ -170,6 +174,7 @@ public class PaymentService {
         .paymentDeadline(DateTimeUtil.formatIsoInstant(deadline))
         .remainingSeconds(remainingSeconds)
         .serverTime(DateTimeUtil.formatIsoInstant(now))
+        .demoEnabled(paymentDemoEnabled)
         .message("Quét mã QR hoặc chuyển khoản đúng nội dung để thanh toán.");
 
     return builder.build();
@@ -336,19 +341,28 @@ public class PaymentService {
             ? reason.trim()
             : "Khách hàng hủy hoặc thanh toán không thành công";
 
-    // Giải phóng tồn kho đúng 1 lần
-    inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
+    boolean alreadyCancelledOrRefunded =
+        "CANCELLED".equalsIgnoreCase(order.getStatus())
+            || "REFUNDED".equalsIgnoreCase(order.getStatus());
 
-    order.setPaymentStatus(PaymentStatus.FAILED.name());
-    order.setCancelReason("Thanh toán thất bại: " + failReason);
-    orderStateService.transition(
-        order,
-        OrderStatus.CANCELLED,
-        user,
-        "Thanh toán QR Demo thất bại. Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
-    order.setStatus(OrderStatus.CANCELLED.name());
-    order.setUpdatedAt(now);
-    orderRepository.save(order);
+    if (!alreadyCancelledOrRefunded) {
+      // Giải phóng tồn kho đúng 1 lần
+      if (inventoryService != null) {
+        inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
+      }
+      releaseOrderVoucherIfPresent(order);
+
+      order.setPaymentStatus(PaymentStatus.FAILED.name());
+      order.setCancelReason("Thanh toán thất bại: " + failReason);
+      orderStateService.transition(
+          order,
+          OrderStatus.CANCELLED,
+          user,
+          "Thanh toán QR Demo thất bại. Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
+      order.setStatus(OrderStatus.CANCELLED.name());
+      order.setUpdatedAt(now);
+      orderRepository.save(order);
+    }
 
     Map<String, Object> failPayload = new java.util.HashMap<>();
     failPayload.put("paymentId", payment.getPaymentId());
@@ -417,6 +431,24 @@ public class PaymentService {
                   + payment.getTransactionRef()
                   + ")");
           order.setStatus(OrderStatus.WAITING_CONFIRMATION.name());
+        } else if (!success
+            && !"CANCELLED".equalsIgnoreCase(order.getStatus())
+            && !"REFUNDED".equalsIgnoreCase(order.getStatus())) {
+          String failReason = "Thanh toán không thành công qua callback";
+          if (inventoryService != null) {
+            inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
+          }
+          releaseOrderVoucherIfPresent(order);
+          order.setCancelReason("Thanh toán thất bại: " + failReason);
+          orderStateService.transition(
+              order,
+              OrderStatus.CANCELLED,
+              null,
+              "Thanh toán chuyển khoản thất bại qua callback ("
+                  + payment.getTransactionRef()
+                  + "). Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
+          order.setStatus(OrderStatus.CANCELLED.name());
+          order.setUpdatedAt(LocalDateTime.now());
         }
         orderRepository.save(order);
       }
@@ -432,6 +464,16 @@ public class PaymentService {
         .paidAt(payment.getPaidAt())
         .message(success ? "Xác nhận thanh toán thành công." : "Đã ghi nhận thanh toán thất bại.")
         .build();
+  }
+
+  private void releaseOrderVoucherIfPresent(Order order) {
+    if (order == null
+        || order.getVoucher() == null
+        || order.getVoucher().getVoucherId() == null
+        || voucherRepository == null) {
+      return;
+    }
+    voucherRepository.decrementUsedCountAtomic(order.getVoucher().getVoucherId());
   }
 
   private Payment findReusablePending(Order order, PaymentMethod method) {

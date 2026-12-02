@@ -48,6 +48,7 @@ public class PresignedUploadRequest {
     if (s.equals("CATEGORY") || s.equals("CATEGORIES")) return StorageType.CATEGORIES;
     if (s.equals("AVATAR") || s.equals("AVATARS")) return StorageType.AVATARS;
     if (s.equals("REVIEW") || s.equals("REVIEWS")) return StorageType.REVIEWS;
+    if (s.equals("RETURN") || s.equals("RETURNS")) return StorageType.RETURNS;
     return StorageType.PRODUCTS;
   }
 

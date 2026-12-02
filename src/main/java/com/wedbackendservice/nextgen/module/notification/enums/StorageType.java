@@ -5,5 +5,6 @@ public enum StorageType {
   PRODUCTS,
   CATEGORIES,
   AVATARS,
-  REVIEWS
+  REVIEWS,
+  RETURNS
 }

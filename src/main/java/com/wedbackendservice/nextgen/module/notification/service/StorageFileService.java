@@ -108,14 +108,16 @@ public class StorageFileService {
 
   public List<PresignedUploadItemResponse> generatePresignedUrls(PresignedUploadRequest request) {
     String rawType = request.getStorageType();
-    boolean isReview =
-        rawType != null
-            && (rawType.trim().equalsIgnoreCase("REVIEW")
-                || rawType.trim().equalsIgnoreCase("REVIEWS"));
+    String normalizedType = rawType != null ? rawType.trim().toUpperCase(Locale.ROOT) : "";
+    boolean isReview = "REVIEW".equals(normalizedType) || "REVIEWS".equals(normalizedType);
+    boolean isReturn = "RETURN".equals(normalizedType) || "RETURNS".equals(normalizedType);
+    boolean isCustomerUpload = isReview || isReturn;
 
-    // Ảnh đánh giá: khách đã đăng nhập tự tải lên. Các loại còn lại: chỉ STAFF / ADMIN.
+    // Ảnh đánh giá / đổi trả: khách đã đăng nhập tự tải lên. Các loại còn lại: chỉ STAFF / ADMIN.
     User currentUser =
-        isReview ? securityHelper.getCurrentUser() : securityHelper.authenticateStaffOrAdmin();
+        isCustomerUpload
+            ? securityHelper.getCurrentUser()
+            : securityHelper.authenticateStaffOrAdmin();
 
     List<PresignedUploadRequest.FileItem> files = request.getFiles();
     if (files == null || files.isEmpty()) {
@@ -123,8 +125,9 @@ public class StorageFileService {
           ErrorCode.INVALID_REQUEST, "Danh sách tệp tải lên không được để trống.");
     }
 
-    if (isReview) {
-      return generateReviewPresignedUrls(currentUser, files);
+    if (isCustomerUpload) {
+      return generateCustomerPresignedUrls(
+          currentUser, files, isReturn ? StorageType.RETURNS : StorageType.REVIEWS);
     }
 
     if (request.getCategoryId() != null
@@ -266,11 +269,12 @@ public class StorageFileService {
           "Phiên tải ảnh '" + uploadId + "' không tồn tại hoặc đã hết hạn.");
     }
 
-    // Ảnh đánh giá: khách đã đăng nhập tự xác nhận (kiểm tra đúng chủ ở dưới). Loại khác: chỉ STAFF
-    // / ADMIN.
+    // Ảnh đánh giá / đổi trả: khách đã đăng nhập tự xác nhận (kiểm tra đúng chủ ở dưới). Loại khác:
+    // chỉ STAFF / ADMIN.
     boolean isReviewSession = StorageType.REVIEWS.name().equalsIgnoreCase(session.getStorageType());
+    boolean isReturnSession = StorageType.RETURNS.name().equalsIgnoreCase(session.getStorageType());
     User currentUser =
-        isReviewSession
+        (isReviewSession || isReturnSession)
             ? securityHelper.getCurrentUser()
             : securityHelper.authenticateStaffOrAdmin();
 
@@ -471,15 +475,18 @@ public class StorageFileService {
   }
 
   /**
-   * Ảnh đánh giá: tối đa 5 ảnh, không gắn sản phẩm / thương hiệu / danh mục. Sau khi confirm, phiên
-   * được giữ trạng thái COMPLETED để API 12.2 lấy link lưu vào bảng review_images.
+   * Ảnh đánh giá / đổi trả: tối đa 5 ảnh, lưu trong bucket reviews dưới prefix tương ứng. Sau khi
+   * confirm, phiên được giữ trạng thái COMPLETED để API tạo đánh giá / đổi trả sử dụng.
    */
-  private List<PresignedUploadItemResponse> generateReviewPresignedUrls(
-      User currentUser, List<PresignedUploadRequest.FileItem> files) {
+  private List<PresignedUploadItemResponse> generateCustomerPresignedUrls(
+      User currentUser, List<PresignedUploadRequest.FileItem> files, StorageType storageType) {
+    boolean isReturn = storageType == StorageType.RETURNS;
     if (files.size() > MAX_REVIEW_IMAGES) {
       throw new AppException(
           ErrorCode.STORAGE_MAX_FILES_EXCEEDED,
-          "Mỗi đánh giá chỉ được tải lên tối đa " + MAX_REVIEW_IMAGES + " ảnh.");
+          isReturn
+              ? "Mỗi yêu cầu đổi trả chỉ được tải lên tối đa " + MAX_REVIEW_IMAGES + " ảnh."
+              : "Mỗi đánh giá chỉ được tải lên tối đa " + MAX_REVIEW_IMAGES + " ảnh.");
     }
 
     String bucket = minioProperties.getBucket().getReviews();
@@ -487,6 +494,8 @@ public class StorageFileService {
     long now = System.currentTimeMillis();
     long expiresAt = now + expirySeconds * 1000L;
     long maxBytes = minioProperties.getMaxFileSizeBytes();
+    String keyPrefix =
+        isReturn ? "returns/users/" + currentUser.getUserId() + "/" : "users/" + currentUser.getUserId() + "/";
 
     List<PresignedUploadItemResponse> responses = new ArrayList<>(files.size());
     for (PresignedUploadRequest.FileItem file : files) {
@@ -496,7 +505,7 @@ public class StorageFileService {
             ErrorCode.STORAGE_INVALID_FILE,
             "Định dạng ảnh không hợp lệ ("
                 + file.getContentType()
-                + "). Ảnh đánh giá chỉ nhận JPEG, PNG, WEBP, GIF.");
+                + "). Chỉ nhận JPEG, PNG, WEBP, GIF.");
       }
       if (file.getFileSize() == null || file.getFileSize() <= 0 || file.getFileSize() > maxBytes) {
         throw new AppException(
@@ -510,12 +519,7 @@ public class StorageFileService {
 
       String uploadId = UUID.randomUUID().toString();
       String objectKey =
-          "users/"
-              + currentUser.getUserId()
-              + "/"
-              + uploadId
-              + "-"
-              + sanitizeFileName(file.getFileName(), contentType);
+          keyPrefix + uploadId + "-" + sanitizeFileName(file.getFileName(), contentType);
       String uploadUrl =
           minioStorageService.generatePresignedUploadUrl(
               bucket, objectKey, contentType, expirySeconds);
@@ -524,7 +528,7 @@ public class StorageFileService {
           UploadSessionData.builder()
               .uploadId(uploadId)
               .ownerId(currentUser.getUserId())
-              .storageType(StorageType.REVIEWS.name())
+              .storageType(storageType.name())
               .bucket(bucket)
               .objectKey(objectKey)
               .originalFileName(file.getFileName().trim())

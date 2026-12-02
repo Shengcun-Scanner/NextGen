@@ -26,6 +26,8 @@ public class CreateReturnRequest {
   @NotEmpty(message = "Cần cung cấp tối thiểu 1 hình ảnh chứng minh lỗi sản phẩm!")
   List<String> evidenceImages;
 
+  List<String> evidenceUploadIds;
+
   BankInfoRequest bankInfo;
 
   List<ReturnItemRequest> items;

@@ -88,23 +88,28 @@ public class AdminPaymentsService {
     Map<String, BigDecimal> collectedByMethod = new TreeMap<>();
 
     for (Object[] row : rows) {
-      String status = (String) row[0];
-      String method = row[1] != null ? (String) row[1] : "UNKNOWN";
+      String status = row[0] != null ? row[0].toString().trim().toUpperCase() : "";
+      String method = row[1] != null ? row[1].toString() : "UNKNOWN";
       long count = row[2] != null ? ((Number) row[2]).longValue() : 0L;
-      BigDecimal amount = row[3] != null ? (BigDecimal) row[3] : BigDecimal.ZERO;
+      BigDecimal amount = row[3] instanceof BigDecimal bd ? bd : BigDecimal.ZERO;
 
       total += count;
-      if (PaymentStatus.SUCCESS.name().equalsIgnoreCase(status) || "PAID".equalsIgnoreCase(status)) {
+      if (PaymentStatus.SUCCESS.name().equals(status) || "PAID".equals(status)) {
         success += count;
         totalCollected = totalCollected.add(amount);
         collectedByMethod.merge(method, amount, BigDecimal::add);
-      } else if (PaymentStatus.PENDING.name().equalsIgnoreCase(status)) {
+      } else if (PaymentStatus.PENDING.name().equals(status)
+          || PaymentStatus.UNPAID.name().equals(status)
+          || PaymentStatus.CUSTOMER_NOTIFIED.name().equals(status)
+          || PaymentStatus.REFUND_PENDING.name().equals(status)) {
         pending += count;
         totalPending = totalPending.add(amount);
-      } else if (PaymentStatus.REFUNDED.name().equalsIgnoreCase(status)) {
+      } else if (PaymentStatus.REFUNDED.name().equals(status)
+          || PaymentStatus.PARTIALLY_REFUNDED.name().equals(status)) {
         refunded += count;
         totalRefunded = totalRefunded.add(amount);
-      } else {
+      } else if (PaymentStatus.FAILED.name().equals(status)
+          || PaymentStatus.EXPIRED.name().equals(status)) {
         failed += count;
       }
     }

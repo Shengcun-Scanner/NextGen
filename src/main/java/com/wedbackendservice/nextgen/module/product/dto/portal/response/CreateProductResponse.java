@@ -32,6 +32,7 @@ public class CreateProductResponse {
     Long variantId;
     String sku;
     BigDecimal listPrice;
+    BigDecimal salePrice;
     InventorySummary inventory;
   }
 

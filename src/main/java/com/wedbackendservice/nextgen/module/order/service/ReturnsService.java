@@ -7,6 +7,7 @@ import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
 import com.wedbackendservice.nextgen.core.realtime.PortalEventPublisher;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
+import com.wedbackendservice.nextgen.core.security.TokenRedisService;
 import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
 import com.wedbackendservice.nextgen.module.inventory.entity.InventoryTransaction;
@@ -67,6 +68,8 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 @Slf4j
@@ -83,6 +86,9 @@ public class ReturnsService {
 
   @Autowired(required = false)
   private PortalEventPublisher portalEventPublisher;
+
+  @Autowired(required = false)
+  private TokenRedisService tokenRedisService;
   private final PaymentRepository paymentRepository;
   private final AuditLogRepository auditLogRepository;
   private final OrderStatusHistoryRepository orderStatusHistoryRepository;
@@ -223,6 +229,7 @@ public class ReturnsService {
             .build();
 
     returnRequest = returnRequestRepository.save(returnRequest);
+    cleanupReturnUploadSessionsAfterCommit(request.getEvidenceUploadIds());
 
     auditLogRepository.log(
         currentUser,
@@ -250,6 +257,20 @@ public class ReturnsService {
         .evidenceImages(request.getEvidenceImages())
         .createdAt(DateTimeUtil.formatIsoInstant(returnRequest.getCreatedAt()))
         .build();
+  }
+
+  /** Khách hàng xem danh sách yêu cầu đổi trả của chính mình (Authenticated) */
+  @Transactional(readOnly = true)
+  public List<AdminReturnItemResponse> getMyReturns() {
+    User currentUser = securityHelper.getCurrentUser();
+    List<ReturnRequest> returns =
+        returnRequestRepository.findByRequestedBy_UserIdOrOrder_User_UserIdOrderByCreatedAtDesc(
+            currentUser.getUserId(), currentUser.getUserId());
+    if (returns.isEmpty()) {
+      return List.of();
+    }
+    Map<Long, List<OrderItemResponse>> orderItemsByOrderId = loadOrderItemsByOrderId(returns);
+    return returns.stream().map(r -> mapReturnItem(r, orderItemsByOrderId, false)).toList();
   }
 
   /** API 11.2: [GET] /api/v1/admin/returns — Quản lý danh sách yêu cầu đổi trả (STAFF / ADMIN) */
@@ -285,126 +306,12 @@ public class ReturnsService {
         };
 
     Page<ReturnRequest> pageResult = returnRequestRepository.findAll(spec, pageable);
-    List<Long> orderIds =
-        pageResult.getContent().stream()
-            .map(ReturnRequest::getOrder)
-            .filter(Objects::nonNull)
-            .map(Order::getOrderId)
-            .distinct()
-            .toList();
     Map<Long, List<OrderItemResponse>> orderItemsByOrderId =
-        orderIds.isEmpty()
-            ? Map.of()
-            : orderItemRepository.findByOrderIdIn(orderIds).stream()
-                .collect(
-                    Collectors.groupingBy(
-                        oi -> oi.getOrder().getOrderId(),
-                        Collectors.mapping(
-                            oi -> {
-                              ProductVariant v = oi.getVariant();
-                              Product p = v != null ? v.getProduct() : null;
-                              return OrderItemResponse.builder()
-                                  .orderItemId(oi.getOrderItemId())
-                                  .variantId(v != null ? v.getVariantId() : null)
-                                  .productId(p != null ? p.getProductId() : null)
-                                  .productNameSnapshot(oi.getProductNameSnapshot())
-                                  .skuSnapshot(oi.getSkuSnapshot())
-                                  .colorSnapshot(oi.getColorSnapshot())
-                                  .romSnapshot(oi.getRomSnapshot())
-                                  .unitPrice(oi.getUnitPrice())
-                                  .quantity(oi.getQuantity())
-                                  .lineTotal(oi.getLineTotal())
-                                  .imageUrl(oi.getImageUrl())
-                                  .build();
-                            },
-                            Collectors.toList())));
+        loadOrderItemsByOrderId(pageResult.getContent());
 
     List<AdminReturnItemResponse> items =
         pageResult.getContent().stream()
-            .map(
-                r -> {
-                  Order ord = r.getOrder();
-                  User customer =
-                      r.getRequestedBy() != null
-                          ? r.getRequestedBy()
-                          : (ord != null ? ord.getUser() : null);
-                  CustomerInfoResponse customerInfo =
-                      customer != null
-                          ? CustomerInfoResponse.builder()
-                              .userId(customer.getUserId())
-                              .fullName(customer.getFullName())
-                              .phone(customer.getPhone())
-                              .build()
-                          : null;
-                  BankInfoRequest bankInfo =
-                      (StringUtils.hasText(r.getBankName())
-                              || StringUtils.hasText(r.getBankAccountNumber()))
-                          ? BankInfoRequest.builder()
-                              .bankName(r.getBankName())
-                              .accountNumber(r.getBankAccountNumber())
-                              .accountHolder(r.getBankAccountHolder())
-                              .build()
-                          : null;
-
-                  List<OrderItemResponse> returnItems;
-                  if (StringUtils.hasText(r.getRequestedItems())) {
-                    try {
-                      List<ReturnItemRequest> parsed =
-                          objectMapper.readValue(
-                              r.getRequestedItems(),
-                              new com.fasterxml.jackson.core.type.TypeReference<
-                                  List<ReturnItemRequest>>() {});
-                      returnItems =
-                          parsed.stream()
-                              .map(
-                                  it ->
-                                      OrderItemResponse.builder()
-                                          .variantId(it.getVariantId())
-                                          .productNameSnapshot(it.getProductName())
-                                          .skuSnapshot(it.getSku())
-                                          .unitPrice(it.getUnitPrice())
-                                          .quantity(it.getQuantity())
-                                          .lineTotal(
-                                              it.getUnitPrice() != null && it.getQuantity() != null
-                                                  ? it.getUnitPrice()
-                                                      .multiply(
-                                                          BigDecimal.valueOf(it.getQuantity()))
-                                                  : BigDecimal.ZERO)
-                                          .build())
-                              .toList();
-                    } catch (Exception e) {
-                      returnItems =
-                          ord != null
-                              ? orderItemsByOrderId.getOrDefault(ord.getOrderId(), List.of())
-                              : List.of();
-                    }
-                  } else {
-                    returnItems =
-                        ord != null
-                            ? orderItemsByOrderId.getOrDefault(ord.getOrderId(), List.of())
-                            : List.of();
-                  }
-
-                  return AdminReturnItemResponse.builder()
-                      .returnId(r.getReturnId())
-                      .orderId(ord != null ? ord.getOrderId() : null)
-                      .orderCode(ord != null ? ord.getOrderCode() : null)
-                      .orderTotalAmount(ord != null ? ord.getFinalTotal() : null)
-                      .customer(customerInfo)
-                      .reason(r.getReason())
-                      .evidenceImages(parseImages(r.getEvidenceImages()))
-                      .status(r.getStatus())
-                      .inspectionResult(r.getInspectionResult())
-                      .inspectedBy(
-                          r.getInspectedBy() != null ? resolveInspector(r.getInspectedBy()) : null)
-                      .inspectedAt(DateTimeUtil.formatIsoInstant(r.getInspectedAt()))
-                      .rejectReason(r.getRejectReason())
-                      .bankInfo(bankInfo)
-                      .items(returnItems)
-                      .refundAmount(r.getRefundAmount())
-                      .createdAt(DateTimeUtil.formatIsoInstant(r.getCreatedAt()))
-                      .build();
-                })
+            .map(r -> mapReturnItem(r, orderItemsByOrderId, true))
             .toList();
 
     long totalPending = 0;
@@ -582,16 +489,7 @@ public class ReturnsService {
     Order order = returnRequest.getOrder();
     if (order != null && order.getFinalAmount() != null) {
       BigDecimal previouslyRefunded =
-          returnRequestRepository
-              .findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(order.getOrderId()))
-              .stream()
-              .filter(
-                  r ->
-                      !r.getReturnId().equals(returnRequest.getReturnId())
-                          && "APPROVED".equalsIgnoreCase(r.getStatus())
-                          && r.getRefundAmount() != null)
-              .map(ReturnRequest::getRefundAmount)
-              .reduce(BigDecimal.ZERO, BigDecimal::add);
+          sumApprovedRefunds(order.getOrderId(), returnRequest.getReturnId(), BigDecimal.ZERO);
       BigDecimal remainingRefundable = order.getFinalAmount().subtract(previouslyRefunded);
       if (remainingRefundable.compareTo(BigDecimal.ZERO) < 0) {
         remainingRefundable = BigDecimal.ZERO;
@@ -746,13 +644,7 @@ public class ReturnsService {
     paymentRepository.save(refundPayment);
 
     BigDecimal totalRefunded =
-        returnRequestRepository
-            .findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(order.getOrderId()))
-            .stream()
-            .filter(r -> "APPROVED".equalsIgnoreCase(r.getStatus()) && r.getRefundAmount() != null)
-            .map(ReturnRequest::getRefundAmount)
-            .reduce(BigDecimal.ZERO, BigDecimal::add)
-            .add(refundAmount);
+        sumApprovedRefunds(order.getOrderId(), returnRequest.getReturnId(), refundAmount);
 
     boolean isPartial =
         order.getFinalAmount() != null && totalRefunded.compareTo(order.getFinalAmount()) < 0;
@@ -810,15 +702,9 @@ public class ReturnsService {
         order != null ? order.getOrderCode() : String.valueOf(returnRequest.getReturnId());
     BigDecimal totalRefundedSummary =
         order != null
-            ? returnRequestRepository
-                .findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(order.getOrderId()))
-                .stream()
-                .filter(
-                    r -> "APPROVED".equalsIgnoreCase(r.getStatus()) && r.getRefundAmount() != null)
-                .map(ReturnRequest::getRefundAmount)
-                .reduce(BigDecimal.ZERO, BigDecimal::add)
-                .add(request.getRefundAmount())
-            : request.getRefundAmount();
+            ? sumApprovedRefunds(
+                order.getOrderId(), returnRequest.getReturnId(), request.getRefundAmount())
+            : (request.getRefundAmount() != null ? request.getRefundAmount() : BigDecimal.ZERO);
     boolean isPartialRefund =
         order != null
             && order.getFinalAmount() != null
@@ -1020,5 +906,176 @@ public class ReturnsService {
     }
 
     return false;
+  }
+
+  private BigDecimal sumApprovedRefunds(
+      Long orderId, Long currentReturnId, BigDecimal currentRefundAmount) {
+    BigDecimal safeCurrent = currentRefundAmount != null ? currentRefundAmount : BigDecimal.ZERO;
+    if (orderId == null) {
+      return safeCurrent;
+    }
+    BigDecimal previousApproved =
+        returnRequestRepository
+            .findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(orderId))
+            .stream()
+            .filter(
+                r ->
+                    !Objects.equals(r.getReturnId(), currentReturnId)
+                        && "APPROVED".equalsIgnoreCase(r.getStatus())
+                        && r.getRefundAmount() != null)
+            .map(ReturnRequest::getRefundAmount)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+    return previousApproved.add(safeCurrent);
+  }
+
+  private Map<Long, List<OrderItemResponse>> loadOrderItemsByOrderId(List<ReturnRequest> returns) {
+    List<Long> orderIds =
+        returns.stream()
+            .map(ReturnRequest::getOrder)
+            .filter(Objects::nonNull)
+            .map(Order::getOrderId)
+            .distinct()
+            .toList();
+    if (orderIds.isEmpty()) {
+      return Map.of();
+    }
+    return orderItemRepository.findByOrderIdIn(orderIds).stream()
+        .collect(
+            Collectors.groupingBy(
+                oi -> oi.getOrder().getOrderId(),
+                Collectors.mapping(
+                    oi -> {
+                      ProductVariant v = oi.getVariant();
+                      Product p = v != null ? v.getProduct() : null;
+                      return OrderItemResponse.builder()
+                          .orderItemId(oi.getOrderItemId())
+                          .variantId(v != null ? v.getVariantId() : null)
+                          .productId(p != null ? p.getProductId() : null)
+                          .productNameSnapshot(oi.getProductNameSnapshot())
+                          .skuSnapshot(oi.getSkuSnapshot())
+                          .colorSnapshot(oi.getColorSnapshot())
+                          .romSnapshot(oi.getRomSnapshot())
+                          .unitPrice(oi.getUnitPrice())
+                          .quantity(oi.getQuantity())
+                          .lineTotal(oi.getLineTotal())
+                          .imageUrl(oi.getImageUrl())
+                          .build();
+                    },
+                    Collectors.toList())));
+  }
+
+  private AdminReturnItemResponse mapReturnItem(
+      ReturnRequest r,
+      Map<Long, List<OrderItemResponse>> orderItemsByOrderId,
+      boolean includeCustomer) {
+    Order ord = r.getOrder();
+    CustomerInfoResponse customerInfo = null;
+    if (includeCustomer) {
+      User customer =
+          r.getRequestedBy() != null ? r.getRequestedBy() : (ord != null ? ord.getUser() : null);
+      customerInfo =
+          customer != null
+              ? CustomerInfoResponse.builder()
+                  .userId(customer.getUserId())
+                  .fullName(customer.getFullName())
+                  .phone(customer.getPhone())
+                  .build()
+              : null;
+    }
+
+    BankInfoRequest bankInfo =
+        (StringUtils.hasText(r.getBankName()) || StringUtils.hasText(r.getBankAccountNumber()))
+            ? BankInfoRequest.builder()
+                .bankName(r.getBankName())
+                .accountNumber(r.getBankAccountNumber())
+                .accountHolder(r.getBankAccountHolder())
+                .build()
+            : null;
+
+    List<OrderItemResponse> returnItems;
+    if (StringUtils.hasText(r.getRequestedItems())) {
+      try {
+        List<ReturnItemRequest> parsed =
+            objectMapper.readValue(
+                r.getRequestedItems(), new TypeReference<List<ReturnItemRequest>>() {});
+        returnItems =
+            parsed.stream()
+                .map(
+                    it ->
+                        OrderItemResponse.builder()
+                            .variantId(it.getVariantId())
+                            .productNameSnapshot(it.getProductName())
+                            .skuSnapshot(it.getSku())
+                            .unitPrice(it.getUnitPrice())
+                            .quantity(it.getQuantity())
+                            .lineTotal(
+                                it.getUnitPrice() != null && it.getQuantity() != null
+                                    ? it.getUnitPrice()
+                                        .multiply(BigDecimal.valueOf(it.getQuantity()))
+                                    : BigDecimal.ZERO)
+                            .build())
+                .toList();
+      } catch (Exception e) {
+        returnItems =
+            ord != null
+                ? orderItemsByOrderId.getOrDefault(ord.getOrderId(), List.of())
+                : List.of();
+      }
+    } else {
+      returnItems =
+          ord != null ? orderItemsByOrderId.getOrDefault(ord.getOrderId(), List.of()) : List.of();
+    }
+
+    return AdminReturnItemResponse.builder()
+        .returnId(r.getReturnId())
+        .orderId(ord != null ? ord.getOrderId() : null)
+        .orderCode(ord != null ? ord.getOrderCode() : null)
+        .orderTotalAmount(ord != null ? ord.getFinalTotal() : null)
+        .customer(customerInfo)
+        .reason(r.getReason())
+        .evidenceImages(parseImages(r.getEvidenceImages()))
+        .status(r.getStatus())
+        .inspectionResult(r.getInspectionResult())
+        .inspectedBy(r.getInspectedBy() != null ? resolveInspector(r.getInspectedBy()) : null)
+        .inspectedAt(DateTimeUtil.formatIsoInstant(r.getInspectedAt()))
+        .rejectReason(r.getRejectReason())
+        .bankInfo(bankInfo)
+        .items(returnItems)
+        .refundAmount(r.getRefundAmount())
+        .createdAt(DateTimeUtil.formatIsoInstant(r.getCreatedAt()))
+        .build();
+  }
+
+  private void cleanupReturnUploadSessionsAfterCommit(List<String> uploadIds) {
+    if (uploadIds == null || uploadIds.isEmpty() || tokenRedisService == null) {
+      return;
+    }
+    List<String> cleanIds =
+        uploadIds.stream().filter(StringUtils::hasText).map(String::trim).distinct().toList();
+    if (cleanIds.isEmpty()) {
+      return;
+    }
+    Runnable cleanup =
+        () ->
+            cleanIds.forEach(
+                id -> {
+                  try {
+                    tokenRedisService.deleteUploadSession(id);
+                    tokenRedisService.removePendingUpload(id);
+                  } catch (Exception e) {
+                    log.warn("Không thể xóa phiên tải ảnh đổi trả {}: {}", id, e.getMessage());
+                  }
+                });
+    if (TransactionSynchronizationManager.isSynchronizationActive()) {
+      TransactionSynchronizationManager.registerSynchronization(
+          new TransactionSynchronization() {
+            @Override
+            public void afterCommit() {
+              cleanup.run();
+            }
+          });
+    } else {
+      cleanup.run();
+    }
   }
 }

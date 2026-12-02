@@ -8,13 +8,17 @@ import static org.mockito.Mockito.*;
 import com.wedbackendservice.nextgen.core.config.BankTransferConfig;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
+import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
+import com.wedbackendservice.nextgen.module.inventory.service.InventoryService;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
+import com.wedbackendservice.nextgen.module.order.enums.OrderStatus;
 import com.wedbackendservice.nextgen.module.order.repository.OrderRepository;
 import com.wedbackendservice.nextgen.module.order.repository.OrderStatusHistoryRepository;
 import com.wedbackendservice.nextgen.module.order.service.OrderStateService;
 import com.wedbackendservice.nextgen.module.payment.dto.client.request.CreatePaymentIntentRequest;
 import com.wedbackendservice.nextgen.module.payment.dto.client.request.SimulateCallbackRequest;
+import com.wedbackendservice.nextgen.module.payment.dto.client.response.PaymentIntentResponse;
 import com.wedbackendservice.nextgen.module.payment.dto.client.response.SimulateCallbackResponse;
 import com.wedbackendservice.nextgen.module.payment.entity.Payment;
 import com.wedbackendservice.nextgen.module.payment.enums.PaymentMethod;
@@ -23,6 +27,8 @@ import com.wedbackendservice.nextgen.module.payment.repository.PaymentRepository
 import com.wedbackendservice.nextgen.module.payment.service.client.PaymentService;
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
+import com.wedbackendservice.nextgen.module.voucher.entity.Voucher;
+import com.wedbackendservice.nextgen.module.voucher.repository.VoucherRepository;
 import java.math.BigDecimal;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
@@ -31,6 +37,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class PaymentServiceTest {
@@ -45,7 +52,13 @@ class PaymentServiceTest {
 
   @Mock private BankTransferConfig bankTransferConfig;
 
+  @Mock private InventoryService inventoryService;
+
+  @Mock private OutboxService outboxService;
+
   @Mock private OrderStateService orderStateService;
+
+  @Mock private VoucherRepository voucherRepository;
 
   @InjectMocks private PaymentService paymentService;
 
@@ -56,6 +69,7 @@ class PaymentServiceTest {
 
   @BeforeEach
   void setUp() {
+    ReflectionTestUtils.setField(paymentService, "voucherRepository", voucherRepository);
     adminUser = User.builder().userId(1L).role(Role.ADMIN).build();
     customerUser = User.builder().userId(2L).role(Role.CUSTOMER).build();
     sampleOrder =
@@ -165,5 +179,134 @@ class PaymentServiceTest {
     assertThatThrownBy(() -> paymentService.simulateSuccess(100L))
         .isInstanceOf(AppException.class)
         .hasFieldOrPropertyWithValue("errorCode", ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void createPaymentIntent_includesDemoEnabledFlag() {
+    paymentService.setPaymentDemoEnabled(true);
+    when(securityHelper.getCurrentUser()).thenReturn(customerUser);
+    Order btOrder =
+        Order.builder()
+            .orderId(12L)
+            .orderCode("ORD102")
+            .user(customerUser)
+            .status("PENDING_PAYMENT")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .totalAmount(BigDecimal.valueOf(500000))
+            .finalAmount(BigDecimal.valueOf(500000))
+            .createdAt(java.time.LocalDateTime.now())
+            .build();
+    when(orderRepository.findById(12L)).thenReturn(Optional.of(btOrder));
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(12L))
+        .thenReturn(Optional.empty());
+    when(paymentRepository.save(any(Payment.class)))
+        .thenAnswer(
+            inv -> {
+              Payment p = inv.getArgument(0);
+              p.setPaymentId(201L);
+              return p;
+            });
+    when(bankTransferConfig.getExpireMinutes()).thenReturn(15);
+    when(bankTransferConfig.isConfigured()).thenReturn(true);
+    when(bankTransferConfig.getBankName()).thenReturn("MBBank");
+    when(bankTransferConfig.getAccountNumber()).thenReturn("123456");
+    when(bankTransferConfig.getAccountName()).thenReturn("NEXTGEN");
+
+    PaymentIntentResponse response =
+        paymentService.createPaymentIntent(
+            CreatePaymentIntentRequest.builder()
+                .orderId(12L)
+                .paymentMethod(PaymentMethod.BANK_TRANSFER)
+                .build());
+
+    assertThat(response.getDemoEnabled()).isTrue();
+  }
+
+  @Test
+  void simulateFailure_releasesStockAndDecrementsVoucherUsedCount() {
+    paymentService.setPaymentDemoEnabled(true);
+    Voucher voucher = Voucher.builder().voucherId(77L).voucherCode("SALE10").build();
+    Order btOrder =
+        Order.builder()
+            .orderId(13L)
+            .orderCode("ORD103")
+            .user(customerUser)
+            .voucher(voucher)
+            .status("PENDING_PAYMENT")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .build();
+    Payment payment =
+        Payment.builder()
+            .paymentId(202L)
+            .order(btOrder)
+            .paymentMethod("BANK_TRANSFER")
+            .transactionRef("PAY-FAIL-01")
+            .status(PaymentStatus.PENDING.name())
+            .build();
+
+    when(securityHelper.getCurrentUser()).thenReturn(customerUser);
+    when(paymentRepository.findById(202L)).thenReturn(Optional.of(payment));
+
+    SimulateCallbackResponse response = paymentService.simulateFailure(202L, "Khách hủy");
+
+    assertThat(response.getStatus()).isEqualTo(PaymentStatus.FAILED.name());
+    assertThat(btOrder.getStatus()).isEqualTo(OrderStatus.CANCELLED.name());
+    verify(inventoryService).releaseStockForOrder(13L, "Khách hủy");
+    verify(voucherRepository).decrementUsedCountAtomic(77L);
+    verify(orderStateService)
+        .transition(eq(btOrder), eq(OrderStatus.CANCELLED), eq(customerUser), anyString());
+    verify(orderRepository).save(btOrder);
+  }
+
+  @Test
+  void simulateCallback_failure_releasesStockDecrementsVoucherAndCancelsOrder() {
+    Voucher voucher = Voucher.builder().voucherId(88L).voucherCode("VOUCHER88").build();
+    Order pendingPaymentOrder =
+        Order.builder()
+            .orderId(14L)
+            .orderCode("ORD104")
+            .user(customerUser)
+            .voucher(voucher)
+            .status(OrderStatus.PENDING_PAYMENT.name())
+            .paymentStatus("UNPAID")
+            .build();
+    Payment payment =
+        Payment.builder()
+            .paymentId(203L)
+            .order(pendingPaymentOrder)
+            .paymentMethod("BANK_TRANSFER")
+            .amount(BigDecimal.valueOf(250000))
+            .transactionRef("PAY-CB-FAIL")
+            .status(PaymentStatus.PENDING.name())
+            .build();
+
+    when(securityHelper.authenticateAdmin()).thenReturn(adminUser);
+    when(paymentRepository.findByTransactionRef("PAY-CB-FAIL")).thenReturn(Optional.of(payment));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    SimulateCallbackRequest request =
+        SimulateCallbackRequest.builder()
+            .transactionRef("PAY-CB-FAIL")
+            .amount(BigDecimal.valueOf(250000))
+            .success(false)
+            .build();
+
+    SimulateCallbackResponse response = paymentService.simulateCallback(request);
+
+    assertThat(response.getStatus()).isEqualTo(PaymentStatus.FAILED.name());
+    assertThat(pendingPaymentOrder.getStatus()).isEqualTo(OrderStatus.CANCELLED.name());
+    assertThat(pendingPaymentOrder.getCancelReason()).isNotBlank();
+    verify(inventoryService).releaseStockForOrder(eq(14L), anyString());
+    verify(voucherRepository).decrementUsedCountAtomic(88L);
+    verify(orderStateService)
+        .transition(eq(pendingPaymentOrder), eq(OrderStatus.CANCELLED), isNull(), anyString());
+    verify(orderRepository).save(pendingPaymentOrder);
+
+    // Second callback on already CANCELLED order must not decrement voucher again
+    paymentService.simulateCallback(request);
+    verify(voucherRepository, times(1)).decrementUsedCountAtomic(88L);
   }
 }

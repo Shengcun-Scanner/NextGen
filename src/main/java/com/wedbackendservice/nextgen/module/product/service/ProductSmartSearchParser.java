@@ -158,9 +158,23 @@ public final class ProductSmartSearchParser {
                 "(?i)(trên|tren|lớn hơn|lon hon|>=|>|từ|tu)\\s*\\d+([.,]\\d+)?\\s*(triệu|trieu|tr|củ|cu)",
                 " ");
       }
+      if (minP == null && maxP == null) {
+        Matcher aroundM =
+            Pattern.compile("\\b(?:tam|khoang|quanh)\\s*(\\d+(?:[.,]\\d+)?)\\s*(trieu|tr|cu)\\b")
+                .matcher(asciiClean);
+        if (aroundM.find()) {
+          double val = Double.parseDouble(aroundM.group(1).replace(',', '.'));
+          minP = BigDecimal.valueOf(Math.max(0.0, val - 3.0) * 1_000_000);
+          maxP = BigDecimal.valueOf((val + 3.0) * 1_000_000);
+          text =
+              text.replaceAll(
+                  "(?i)\\b(tầm|tam|khoảng|khoang|quanh)\\s*\\d+([.,]\\d+)?\\s*(triệu|trieu|tr|củ|cu)",
+                  " ");
+        }
+      }
     }
 
-    // 3. Nhận diện Ý định Giá rẻ / Cao cấp
+    // 3. Nhận diện Ý định Giá rẻ / Cao cấp / Bán chạy / Giảm giá
     asciiClean = stripAccents(text);
     if (asciiClean.matches(
         ".*\\b(gia re|re nhat|binh dan|tiet kiem|gia tot|gia thap|sinh vien|re)\\b.*")) {
@@ -175,6 +189,28 @@ public final class ProductSmartSearchParser {
       text =
           text.replaceAll(
               "(?i)(cao cấp|cao cap|flagship|đắt nhất|dat nhat|giá cao|gia cao|sang trọng|sang trong|hạng sang|hang sang)",
+              " ");
+    }
+
+    asciiClean = stripAccents(text);
+    if (asciiClean.matches(".*\\b(ban chay nhat|ban chay|hot|pho bien)\\b.*")) {
+      if (sort == null) {
+        sort = "best_seller";
+      }
+      text =
+          text.replaceAll(
+              "(?i)(bán chạy nhất|ban chay nhat|bán chạy|ban chay|phổ biến nhất|pho bien nhat|phổ biến|pho bien|\\bhot\\b(?:\\s*(?:nhất|nhat))?)",
+              " ");
+    }
+
+    asciiClean = stripAccents(text);
+    if (asciiClean.matches(".*\\b(giam gia soc|giam gia|khuyen mai|flash sale|sale|uu dai)\\b.*")) {
+      if (sort == null) {
+        sort = "discount_desc";
+      }
+      text =
+          text.replaceAll(
+              "(?i)(giảm giá sốc|giam gia soc|giảm giá|giam gia|khuyến mãi|khuyen mai|flash sale|\\bsale\\b|ưu đãi|uu dai)",
               " ");
     }
 
@@ -254,7 +290,7 @@ public final class ProductSmartSearchParser {
     }
     text =
         text.replaceAll(
-            "(?i)(giảm giá|giam gia|khuyến mãi|khuyen mai|flash sale|\\bsale\\b|trả góp 0%|trả góp|tra gop|chính hãng|chinh hang|mới nhất|moi nhat|tốt nhất|tot nhat|đẹp|dep)",
+            "(?i)(trả góp 0%|tra gop 0%|trả góp|tra gop|chính hãng|chinh hang|mới nhất|moi nhat|tốt nhất|tot nhat|đẹp|dep|\\bxịn\\b|\\bxin\\b)",
             " ");
 
     // 6. Tách từ khóa gốc còn lại (bỏ stop-words tiếng Việt)

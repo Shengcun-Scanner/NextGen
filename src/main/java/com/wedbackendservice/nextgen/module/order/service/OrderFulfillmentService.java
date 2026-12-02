@@ -392,7 +392,15 @@ public class OrderFulfillmentService {
     Order updated = orderRepository.save(order);
 
     String txRef =
-        "TXN-" + System.currentTimeMillis() + "-" + ThreadLocalRandom.current().nextInt(1000, 9999);
+        paymentOpt
+            .map(PaymentInfoDto::getTransactionRef)
+            .filter(StringUtils::hasText)
+            .orElseGet(
+                () ->
+                    "TXN-"
+                        + System.currentTimeMillis()
+                        + "-"
+                        + ThreadLocalRandom.current().nextInt(1000, 9999));
     paymentPort.confirmPaymentSuccess(
         updated.getOrderId(), updated.getFinalTotal(), txRef, now, "SIMULATED_QR", "BANK_TRANSFER");
 

@@ -15,6 +15,7 @@ import com.wedbackendservice.nextgen.module.inventory.dto.portal.response.Invent
 import com.wedbackendservice.nextgen.module.inventory.dto.portal.response.LowStockItemResponse;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
 import com.wedbackendservice.nextgen.module.inventory.entity.InventoryTransaction;
+import com.wedbackendservice.nextgen.module.inventory.enums.InventoryTransactionType;
 import com.wedbackendservice.nextgen.module.inventory.enums.StockStatus;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryRepository;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryTransactionRepository;
@@ -26,6 +27,7 @@ import com.wedbackendservice.nextgen.module.user.entity.User;
 import jakarta.persistence.criteria.Join;
 import jakarta.persistence.criteria.JoinType;
 import jakarta.persistence.criteria.Predicate;
+import java.math.BigDecimal;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -266,6 +268,12 @@ public class InventoriesService {
                 })
             .toList();
 
+    BigDecimal listPrice =
+        (variant.getCompareAtPrice() != null
+                && variant.getCompareAtPrice().compareTo(BigDecimal.ZERO) > 0)
+            ? variant.getCompareAtPrice()
+            : variant.getPrice();
+
     return AdminInventoryDetailResponse.builder()
         .inventoryId(inventory.getInventoryId())
         .variantId(variant.getVariantId())
@@ -276,7 +284,7 @@ public class InventoriesService {
         .ramGb(variant.getRamGb())
         .romGb(variant.getRomGb())
         .connectionType(variant.getConnectionType() != null ? variant.getConnectionType() : "5G")
-        .listPrice(variant.getPrice())
+        .listPrice(listPrice)
         .onHandQty(onHand)
         .reservedQty(reserved)
         .availableQty(available)
@@ -359,7 +367,7 @@ public class InventoriesService {
         InventoryTransaction.builder()
             .variant(variant)
             .performedBy(currentUser)
-            .transactionType("ADJUSTMENT")
+            .transactionType(InventoryTransactionType.ADJUST.name())
             .formCode(formCode)
             .quantity(quantityChange)
             .qtyBefore(qtyBefore)
@@ -462,8 +470,15 @@ public class InventoriesService {
           }
 
           if (StringUtils.hasText(txnType)) {
-            predicates.add(
-                cb.equal(cb.upper(root.get("transactionType")), txnType.trim().toUpperCase()));
+            String normalizedTxnType = txnType.trim().toUpperCase();
+            if (InventoryTransactionType.ADJUST.name().equals(normalizedTxnType)
+                || "ADJUSTMENT".equals(normalizedTxnType)) {
+              predicates.add(
+                  cb.upper(root.get("transactionType"))
+                      .in(InventoryTransactionType.ADJUST.name(), "ADJUSTMENT"));
+            } else {
+              predicates.add(cb.equal(cb.upper(root.get("transactionType")), normalizedTxnType));
+            }
           }
 
           if (finalStartDate != null) {

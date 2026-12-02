@@ -12,9 +12,14 @@ import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.security.TokenRedisService;
 import com.wedbackendservice.nextgen.module.notification.repository.AuditLogRepository;
+import com.wedbackendservice.nextgen.module.user.dto.client.request.ProfileUpdateRequest;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.UserAddressRequest;
 import com.wedbackendservice.nextgen.module.user.dto.client.response.CreateAddressResponse;
+import com.wedbackendservice.nextgen.module.user.dto.client.response.ProfileUpdateOtpResponse;
 import com.wedbackendservice.nextgen.module.user.dto.client.response.UserAddressItemResponse;
+import com.wedbackendservice.nextgen.core.dto.session.ProfileUpdateSessionData;
+import jakarta.validation.Validation;
+import jakarta.validation.Validator;
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.entity.UserAddress;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
@@ -171,5 +176,37 @@ class UsersServiceAddressTest {
     UserAddressItemResponse updateRes = usersService.updateUserAddress(22L, validReq);
     assertThat(updateRes.getAddressLine())
         .isEqualTo("Số 17 Pasteur, Phường 4, TP. Đà Lạt, Lâm Đồng");
+  }
+
+  @Test
+  void requestProfileUpdate_acceptsPlus84PhoneAndNormalizesToZeroFormat() {
+    Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
+    ProfileUpdateRequest req =
+        ProfileUpdateRequest.builder()
+            .fullName("Tran Thu Huyen")
+            .phone("+84912345678")
+            .email("huyen.tran@phoneshop.vn")
+            .build();
+    assertThat(validator.validate(req)).isEmpty();
+
+    ProfileUpdateRequest invalidReq =
+        ProfileUpdateRequest.builder()
+            .fullName("Tran Thu Huyen")
+            .phone("+8412345")
+            .email("huyen.tran@phoneshop.vn")
+            .build();
+    assertThat(validator.validate(invalidReq)).isNotEmpty();
+
+    when(userRepository.countByPhoneExcludingUser("0912345678", 105L)).thenReturn(0L);
+    when(passwordEncoder.encode(any())).thenReturn("hashed-otp");
+
+    ProfileUpdateOtpResponse res = usersService.requestProfileUpdate(req);
+    assertThat(res.getOtpSessionToken()).startsWith("otp_profile_");
+
+    ArgumentCaptor<ProfileUpdateSessionData> sessionCaptor =
+        ArgumentCaptor.forClass(ProfileUpdateSessionData.class);
+    verify(tokenRedisService)
+        .saveProfileUpdateSession(any(), sessionCaptor.capture(), any(Long.class));
+    assertThat(sessionCaptor.getValue().getPhone()).isEqualTo("0912345678");
   }
 }

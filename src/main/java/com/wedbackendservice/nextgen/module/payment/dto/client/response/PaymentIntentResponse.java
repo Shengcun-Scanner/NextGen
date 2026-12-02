@@ -34,5 +34,6 @@ public class PaymentIntentResponse {
   String paymentDeadline;
   Long remainingSeconds;
   String serverTime;
+  Boolean demoEnabled;
   LocalDateTime createdAt;
 }

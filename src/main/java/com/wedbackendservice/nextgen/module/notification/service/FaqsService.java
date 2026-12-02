@@ -53,7 +53,7 @@ public class FaqsService {
   /** API 12.7: thêm câu hỏi FAQ (STAFF / ADMIN). */
   @Transactional
   public FaqResponse createFaq(FaqRequest request) {
-    securityHelper.authenticateAdmin();
+    securityHelper.authenticateStaffOrAdmin();
     String question = request.getQuestion().trim();
     if (faqRepository.existsByQuestionIgnoreCase(question)) {
       throw new AppException(ErrorCode.INVALID_REQUEST, "Câu hỏi này đã tồn tại trong hệ thống.");

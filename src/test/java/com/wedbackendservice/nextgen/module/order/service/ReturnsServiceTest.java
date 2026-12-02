@@ -10,6 +10,7 @@ import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
+import com.wedbackendservice.nextgen.core.security.TokenRedisService;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
 import com.wedbackendservice.nextgen.module.inventory.entity.InventoryTransaction;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryRepository;
@@ -22,6 +23,7 @@ import com.wedbackendservice.nextgen.module.order.dto.client.request.CreateRetur
 import com.wedbackendservice.nextgen.module.order.dto.client.response.CreateReturnResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.InspectReturnRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.RestockItemRequest;
+import com.wedbackendservice.nextgen.module.order.dto.portal.response.AdminReturnItemResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.AdminReturnListResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.InspectReturnResponse;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
@@ -55,6 +57,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.test.util.ReflectionTestUtils;
 
 @ExtendWith(MockitoExtension.class)
 class ReturnsServiceTest {
@@ -85,6 +88,8 @@ class ReturnsServiceTest {
 
   @Mock private OutboxService outboxService;
 
+  @Mock private TokenRedisService tokenRedisService;
+
   @Spy private ObjectMapper objectMapper = new ObjectMapper();
 
   @InjectMocks private ReturnsService returnsService;
@@ -95,6 +100,7 @@ class ReturnsServiceTest {
 
   @BeforeEach
   void setUp() {
+    ReflectionTestUtils.setField(returnsService, "tokenRedisService", tokenRedisService);
     testUser =
         User.builder()
             .userId(105L)
@@ -714,5 +720,185 @@ class ReturnsServiceTest {
     assertThat(response.getSummary().getTotalApproved()).isEqualTo(42L);
     assertThat(response.getSummary().getTotalRejected()).isEqualTo(8L);
     assertThat(response.getPagination().getTotalItems()).isEqualTo(1L);
+  }
+
+  @Test
+  @DisplayName(
+      "Hoàn trả 60% giá trị đơn không bị double-count khi repository trả về bản ghi vừa flush APPROVED, và vẫn cho phép trả tiếp 40% còn lại")
+  void inspectReturn_Partial60PercentThenRemaining40Percent_DoesNotDoubleCount() {
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staffUser);
+
+    Order order30M =
+        Order.builder()
+            .orderId(300L)
+            .orderCode("ORD-30M")
+            .user(testUser)
+            .status("COMPLETED")
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("PAID")
+            .totalAmount(BigDecimal.valueOf(30_000_000))
+            .finalAmount(BigDecimal.valueOf(30_000_000))
+            .completedAt(LocalDateTime.now().minusDays(2))
+            .build();
+
+    ProductVariant variant1 = ProductVariant.builder().variantId(101L).sku("SKU-1").build();
+    ProductVariant variant2 = ProductVariant.builder().variantId(102L).sku("SKU-2").build();
+
+    when(orderItemRepository.findByOrderId(300L))
+        .thenReturn(
+            List.of(
+                OrderItem.builder().orderItemId(1L).order(order30M).variant(variant1).quantity(1).build(),
+                OrderItem.builder().orderItemId(2L).order(order30M).variant(variant2).quantity(1).build()));
+    when(productVariantRepository.findById(101L)).thenReturn(Optional.of(variant1));
+    when(productVariantRepository.findById(102L)).thenReturn(Optional.of(variant2));
+    when(inventoryRepository.findWithLockByVariantId(anyLong()))
+        .thenReturn(
+            Optional.of(Inventory.builder().inventoryId(1L).quantity(5).reservedQuantity(0).build()));
+    when(inventoryRepository.increaseQuantityAtomic(anyLong(), eq(1), any(LocalDateTime.class)))
+        .thenReturn(1);
+
+    ReturnRequest firstReturn =
+        ReturnRequest.builder()
+            .returnId(1010L)
+            .order(order30M)
+            .requestedBy(testUser)
+            .requestedItems(
+                "[{\"variantId\":101,\"productName\":\"SP1\",\"sku\":\"SKU-1\",\"quantity\":1,\"unitPrice\":18000000}]")
+            .status("PENDING")
+            .build();
+    when(returnRequestRepository.findById(1010L)).thenReturn(Optional.of(firstReturn));
+    // Simulate DB flush visibility: query returns the current return after saveAndFlush mutated it to APPROVED
+    when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(300L)))
+        .thenAnswer(inv -> List.of(firstReturn));
+
+    InspectReturnResponse firstResp =
+        returnsService.inspectReturn(
+            1010L,
+            InspectReturnRequest.builder()
+                .status("APPROVED")
+                .inspectionResult("Lỗi SP1")
+                .refundAmount(BigDecimal.valueOf(18_000_000)) // 60%
+                .restockItems(List.of(RestockItemRequest.builder().variantId(101L).quantity(1).build()))
+                .build());
+
+    assertThat(firstResp.getStatus()).isEqualTo("APPROVED");
+    assertThat(order30M.getPaymentStatus()).isEqualTo("PARTIALLY_REFUNDED");
+
+    // Customer creates second return for remaining 40% item
+    when(securityHelper.getCurrentUser()).thenReturn(testUser);
+    when(orderRepository.findById(300L)).thenReturn(Optional.of(order30M));
+    ReturnRequest secondReturn =
+        ReturnRequest.builder()
+            .returnId(1011L)
+            .order(order30M)
+            .requestedBy(testUser)
+            .requestedItems(
+                "[{\"variantId\":102,\"productName\":\"SP2\",\"sku\":\"SKU-2\",\"quantity\":1,\"unitPrice\":12000000}]")
+            .status("PENDING")
+            .createdAt(LocalDateTime.now())
+            .build();
+    when(returnRequestRepository.save(any(ReturnRequest.class))).thenReturn(secondReturn);
+
+    CreateReturnResponse createdSecond =
+        returnsService.createReturn(
+            CreateReturnRequest.builder()
+                .orderId(300L)
+                .reason("Hoàn trả sản phẩm còn lại SP2 do lỗi")
+                .evidenceImages(List.of("https://minio.local/reviews/returns/users/105/sp2.jpg"))
+                .items(
+                    List.of(
+                        com.wedbackendservice.nextgen.module.order.dto.client.request.ReturnItemRequest
+                            .builder()
+                            .variantId(102L)
+                            .productName("SP2")
+                            .sku("SKU-2")
+                            .quantity(1)
+                            .unitPrice(BigDecimal.valueOf(12_000_000))
+                            .build()))
+                .build());
+    assertThat(createdSecond.getReturnId()).isEqualTo(1011L);
+
+    when(returnRequestRepository.findById(1011L)).thenReturn(Optional.of(secondReturn));
+    when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(300L)))
+        .thenAnswer(inv -> List.of(secondReturn, firstReturn));
+
+    InspectReturnResponse secondResp =
+        returnsService.inspectReturn(
+            1011L,
+            InspectReturnRequest.builder()
+                .status("APPROVED")
+                .inspectionResult("Lỗi SP2")
+                .refundAmount(BigDecimal.valueOf(12_000_000)) // remaining 40%
+                .restockItems(List.of(RestockItemRequest.builder().variantId(102L).quantity(1).build()))
+                .build());
+
+    assertThat(secondResp.getStatus()).isEqualTo("APPROVED");
+    assertThat(order30M.getPaymentStatus()).isEqualTo("REFUNDED");
+  }
+
+  @Test
+  @DisplayName("Khách hàng xem danh sách yêu cầu đổi trả của chính mình qua getMyReturns")
+  void getMyReturns_returnsCustomerRequestsWithoutCustomerPiiBlock() {
+    when(securityHelper.getCurrentUser()).thenReturn(testUser);
+
+    ReturnRequest ret =
+        ReturnRequest.builder()
+            .returnId(88L)
+            .order(testOrder)
+            .requestedBy(testUser)
+            .reason("Lỗi màn hình")
+            .evidenceImages("[\"https://minio.local/reviews/returns/users/105/img.jpg\"]")
+            .status("APPROVED")
+            .refundAmount(BigDecimal.valueOf(15_000_000))
+            .inspectedBy(staffUser)
+            .createdAt(LocalDateTime.now())
+            .build();
+    when(returnRequestRepository.findByRequestedBy_UserIdOrOrder_User_UserIdOrderByCreatedAtDesc(
+            105L, 105L))
+        .thenReturn(List.of(ret));
+    when(orderItemRepository.findByOrderIdIn(List.of(210L))).thenReturn(List.of());
+
+    List<AdminReturnItemResponse> myReturns = returnsService.getMyReturns();
+
+    assertThat(myReturns).hasSize(1);
+    assertThat(myReturns.get(0).getReturnId()).isEqualTo(88L);
+    assertThat(myReturns.get(0).getOrderCode()).isEqualTo("ORD-20261102-004");
+    assertThat(myReturns.get(0).getCustomer()).isNull();
+    assertThat(myReturns.get(0).getRefundAmount()).isEqualByComparingTo(BigDecimal.valueOf(15_000_000));
+  }
+
+  @Test
+  @DisplayName("createReturn dọn phiên upload evidenceUploadIds khi tokenRedisService có mặt")
+  void createReturn_withEvidenceUploadIds_cleansUpRedisUploadSessions() {
+    when(securityHelper.getCurrentUser()).thenReturn(testUser);
+    when(orderRepository.findById(210L)).thenReturn(Optional.of(testOrder));
+    when(returnRequestRepository.existsByOrder_OrderIdAndStatusIn(eq(210L), anyCollection()))
+        .thenReturn(false);
+
+    ReturnRequest saved =
+        ReturnRequest.builder()
+            .returnId(90L)
+            .order(testOrder)
+            .requestedBy(testUser)
+            .status("PENDING")
+            .createdAt(LocalDateTime.now())
+            .build();
+    when(returnRequestRepository.save(any(ReturnRequest.class))).thenReturn(saved);
+
+    CreateReturnRequest request =
+        CreateReturnRequest.builder()
+            .orderId(210L)
+            .reason("Sản phẩm bị lỗi hiển thị khi nhận")
+            .evidenceImages(List.of("http://localhost:9000/reviews/returns/users/105/up-1-a.jpg"))
+            .evidenceUploadIds(List.of("up-1", "up-2", "up-1"))
+            .build();
+
+    CreateReturnResponse response = returnsService.createReturn(request);
+
+    assertThat(response.getReturnId()).isEqualTo(90L);
+    verify(tokenRedisService).deleteUploadSession("up-1");
+    verify(tokenRedisService).deleteUploadSession("up-2");
+    verify(tokenRedisService).removePendingUpload("up-1");
+    verify(tokenRedisService).removePendingUpload("up-2");
   }
 }

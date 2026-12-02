@@ -26,8 +26,10 @@ public class AdminAuditLogsController {
       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
           LocalDate fromDate,
       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
-          LocalDate toDate) {
+          LocalDate toDate,
+      @RequestParam(required = false) String search) {
     return ApiResponse.ok(
-        adminAuditLogsService.getLogs(page, size, userId, action, entityName, fromDate, toDate));
+        adminAuditLogsService.getLogs(
+            page, size, userId, action, entityName, fromDate, toDate, search));
   }
 }

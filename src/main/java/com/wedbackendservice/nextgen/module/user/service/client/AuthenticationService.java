@@ -66,7 +66,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
@@ -665,15 +667,95 @@ public class AuthenticationService {
 
   /** API 11: Đăng xuất (chỉ xóa phiên hiện tại trên Redis, giữ nguyên thiết bị khác). */
   public void logout() throws ParseException {
-    Authentication authentication = securityHelper.getAuthentication();
-    Long userId = Long.valueOf(authentication.getName());
-    String sessionId =
-        authentication.getPrincipal() instanceof Jwt jwt
-            ? jwt.getClaimAsString(SESSION_ID_CLAIM)
-            : null;
+    logout(null);
+  }
 
-    tokenRedisService.deleteToken(userId, sessionId);
-    log.info("User {} logged out session {} — session removed from Redis", userId, sessionId);
+  /**
+   * API 11: Đăng xuất an toàn ngay cả khi Authentication bị thiếu hoặc anonymous; fallback thu hồi
+   * phiên theo refresh token (cookie hoặc body) nếu hợp lệ.
+   */
+  public void logout(String optionalRefreshToken) {
+    Authentication authentication = resolveOptionalAuthentication();
+    Long userId = null;
+    String sessionId = null;
+
+    if (authentication != null && !(authentication instanceof AnonymousAuthenticationToken)) {
+      try {
+        userId = Long.valueOf(authentication.getName());
+      } catch (NumberFormatException ignored) {
+        userId = null;
+      }
+      if (authentication.getPrincipal() instanceof Jwt jwt) {
+        sessionId = jwt.getClaimAsString(SESSION_ID_CLAIM);
+      }
+    }
+
+    if (userId != null && sessionId != null && !sessionId.isBlank()) {
+      tokenRedisService.deleteToken(userId, sessionId);
+      log.info("User {} logged out session {} — session removed from Redis", userId, sessionId);
+      return;
+    }
+
+    if (optionalRefreshToken != null && !optionalRefreshToken.isBlank()) {
+      if (revokeSessionFromRefreshToken(optionalRefreshToken.trim())) {
+        return;
+      }
+    }
+
+    if (userId != null) {
+      tokenRedisService.deleteToken(userId, null);
+      log.info("User {} logged out without session id — session removed from Redis", userId);
+    }
+  }
+
+  private Authentication resolveOptionalAuthentication() {
+    try {
+      Authentication helperAuth = securityHelper.getAuthentication();
+      if (helperAuth != null) {
+        return helperAuth;
+      }
+    } catch (AppException ignored) {
+      return null;
+    }
+    Authentication contextAuth = SecurityContextHolder.getContext().getAuthentication();
+    if (contextAuth != null
+        && contextAuth.isAuthenticated()
+        && !(contextAuth instanceof AnonymousAuthenticationToken)) {
+      return contextAuth;
+    }
+    return null;
+  }
+
+  private boolean revokeSessionFromRefreshToken(String refreshToken) {
+    if (signedKey == null || signedKey.isBlank()) {
+      return false;
+    }
+    try {
+      SignedJWT signedJWT = SignedJWT.parse(refreshToken);
+      JWSVerifier verifier = new MACVerifier(signedKey.getBytes(StandardCharsets.UTF_8));
+      if (!signedJWT.verify(verifier)) {
+        return false;
+      }
+      JWTClaimsSet claims = signedJWT.getJWTClaimsSet();
+      if (!TYPE_REFRESH.equals(claims.getClaim(TOKEN_TYPE_CLAIM))) {
+        return false;
+      }
+      String subject = claims.getSubject();
+      String sid = claims.getStringClaim(SESSION_ID_CLAIM);
+      if (subject == null || subject.isBlank() || sid == null || sid.isBlank()) {
+        return false;
+      }
+      Long refreshUserId = Long.valueOf(subject);
+      tokenRedisService.deleteToken(refreshUserId, sid);
+      log.info(
+          "User {} logged out session {} via refresh token — session removed from Redis",
+          refreshUserId,
+          sid);
+      return true;
+    } catch (ParseException | JOSEException | IllegalArgumentException e) {
+      log.debug("Ignoring invalid/malformed refresh token during logout: {}", e.getMessage());
+      return false;
+    }
   }
 
   /** API 12: Thông tin người dùng hiện tại. */

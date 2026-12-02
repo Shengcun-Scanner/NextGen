@@ -18,10 +18,8 @@ public class ProfileUpdateRequest {
   @Size(min = 2, max = 100, message = "Họ và tên phải từ 2 đến 100 ký tự")
   String fullName;
 
-  @NotBlank(message = "Số điện thoại không đúng định dạng 10 chữ số!")
-  @Pattern(
-      regexp = "^(0[3|5|7|8|9])+([0-9]{8})$",
-      message = "Số điện thoại không đúng định dạng 10 chữ số!")
+  @NotBlank(message = "Số điện thoại không được để trống")
+  @Pattern(regexp = "^(0|\\+84)[0-9]{9}$", message = "Số điện thoại không hợp lệ")
   String phone;
 
   @NotBlank(message = "Email không được để trống")

@@ -365,20 +365,78 @@ public class ProductsService {
           return cb.and(predicates.toArray(new Predicate[0]));
         };
 
-    Sort sort = Sort.by(Sort.Direction.DESC, "createdAt");
-    if ("priceAsc".equalsIgnoreCase(effectiveSortBy)
-        || "price_asc".equalsIgnoreCase(effectiveSortBy)) {
-      sort = Sort.by(Sort.Direction.ASC, "basePrice");
-    } else if ("priceDesc".equalsIgnoreCase(effectiveSortBy)
-        || "price_desc".equalsIgnoreCase(effectiveSortBy)) {
-      sort = Sort.by(Sort.Direction.DESC, "basePrice");
-    } else if ("newest".equalsIgnoreCase(effectiveSortBy)) {
-      sort = Sort.by(Sort.Direction.DESC, "createdAt");
-    }
+    boolean isBestSellerSort =
+        "best_seller".equalsIgnoreCase(effectiveSortBy)
+            || "bestSeller".equalsIgnoreCase(effectiveSortBy);
+    boolean isDiscountSort =
+        "discount_desc".equalsIgnoreCase(effectiveSortBy)
+            || "discountDesc".equalsIgnoreCase(effectiveSortBy);
+    boolean isRatingSort =
+        "rating_desc".equalsIgnoreCase(effectiveSortBy)
+            || "ratingDesc".equalsIgnoreCase(effectiveSortBy)
+            || "rating".equalsIgnoreCase(effectiveSortBy);
+    boolean isComputedSort = isBestSellerSort || isDiscountSort || isRatingSort;
 
-    Pageable pageable = PageRequest.of(pageNumber - 1, pageSize, sort);
-    Page<Product> pagedProducts = productRepository.findAll(spec, pageable);
-    List<Product> products = pagedProducts.getContent();
+    List<Product> products;
+    long totalItems;
+    int totalPages;
+    Map<Long, Integer> preloadedSoldMap = null;
+    Map<Long, ProductRatingStat> preloadedRatingMap = null;
+    Map<Long, List<ProductVariant>> preloadedVariantsByProduct = null;
+
+    if (isComputedSort) {
+      List<Product> allMatching = new ArrayList<>(productRepository.findAll(spec));
+      totalItems = allMatching.size();
+      totalPages = totalItems == 0 ? 0 : (int) Math.ceil((double) totalItems / pageSize);
+      if (allMatching.isEmpty()) {
+        products = Collections.emptyList();
+      } else {
+        List<Long> allProductIds = allMatching.stream().map(Product::getProductId).toList();
+        if (isBestSellerSort) {
+          preloadedSoldMap = getSoldCountMap(allProductIds);
+        } else if (isRatingSort) {
+          preloadedRatingMap = getRatingStatsMap(allProductIds);
+        } else if (isDiscountSort) {
+          List<ProductVariant> allVariants =
+              isAdmin
+                  ? productVariantRepository.findByProduct_ProductIdIn(allProductIds)
+                  : productVariantRepository.findByProduct_ProductIdInAndStatus(
+                      allProductIds, "ACTIVE");
+          preloadedVariantsByProduct =
+              allVariants.stream().collect(Collectors.groupingBy(v -> v.getProduct().getProductId()));
+        }
+
+        sortMatchingProducts(
+            allMatching,
+            isBestSellerSort,
+            isRatingSort,
+            isDiscountSort,
+            preloadedSoldMap,
+            preloadedRatingMap,
+            preloadedVariantsByProduct);
+
+        int fromIndex = Math.min((pageNumber - 1) * pageSize, allMatching.size());
+        int toIndex = Math.min(fromIndex + pageSize, allMatching.size());
+        products = allMatching.subList(fromIndex, toIndex);
+      }
+    } else {
+      Sort sort = Sort.by(Sort.Direction.DESC, "createdAt");
+      if ("priceAsc".equalsIgnoreCase(effectiveSortBy)
+          || "price_asc".equalsIgnoreCase(effectiveSortBy)) {
+        sort = Sort.by(Sort.Direction.ASC, "basePrice");
+      } else if ("priceDesc".equalsIgnoreCase(effectiveSortBy)
+          || "price_desc".equalsIgnoreCase(effectiveSortBy)) {
+        sort = Sort.by(Sort.Direction.DESC, "basePrice");
+      } else if ("newest".equalsIgnoreCase(effectiveSortBy)) {
+        sort = Sort.by(Sort.Direction.DESC, "createdAt");
+      }
+
+      Pageable pageable = PageRequest.of(pageNumber - 1, pageSize, sort);
+      Page<Product> pagedProducts = productRepository.findAll(spec, pageable);
+      products = pagedProducts.getContent();
+      totalItems = pagedProducts.getTotalElements();
+      totalPages = pagedProducts.getTotalPages();
+    }
 
     if (products.isEmpty()) {
       return ProductListResponse.builder()
@@ -387,8 +445,8 @@ public class ProductsService {
               ProductListResponse.PaginationInfo.builder()
                   .currentPage(pageNumber)
                   .pageSize(pageSize)
-                  .totalItems(pagedProducts.getTotalElements())
-                  .totalPages(pagedProducts.getTotalPages())
+                  .totalItems(totalItems)
+                  .totalPages(totalPages)
                   .build())
           .build();
     }
@@ -396,12 +454,23 @@ public class ProductsService {
     List<Long> productIds = products.stream().map(Product::getProductId).toList();
 
     // Batch load variants: admin gets ALL variants (ACTIVE + INACTIVE), client gets ACTIVE only
-    List<ProductVariant> variants =
-        isAdmin
-            ? productVariantRepository.findByProduct_ProductIdIn(productIds)
-            : productVariantRepository.findByProduct_ProductIdInAndStatus(productIds, "ACTIVE");
-    Map<Long, List<ProductVariant>> variantsByProduct =
-        variants.stream().collect(Collectors.groupingBy(v -> v.getProduct().getProductId()));
+    Map<Long, List<ProductVariant>> variantsByProduct;
+    List<ProductVariant> variants;
+    if (preloadedVariantsByProduct != null) {
+      Map<Long, List<ProductVariant>> cachedVariantsByProduct = preloadedVariantsByProduct;
+      variantsByProduct = cachedVariantsByProduct;
+      variants =
+          productIds.stream()
+              .flatMap(pid -> cachedVariantsByProduct.getOrDefault(pid, List.of()).stream())
+              .toList();
+    } else {
+      variants =
+          isAdmin
+              ? productVariantRepository.findByProduct_ProductIdIn(productIds)
+              : productVariantRepository.findByProduct_ProductIdInAndStatus(productIds, "ACTIVE");
+      variantsByProduct =
+          variants.stream().collect(Collectors.groupingBy(v -> v.getProduct().getProductId()));
+    }
 
     // Batch load primary images
     List<ProductImage> images = productImageRepository.findByProduct_ProductIdIn(productIds);
@@ -419,8 +488,10 @@ public class ProductsService {
             .collect(
                 Collectors.toMap(inv -> inv.getVariant().getVariantId(), inv -> inv, (a, b) -> a));
 
-    Map<Long, Integer> soldMap = getSoldCountMap(productIds);
-    Map<Long, ProductRatingStat> ratingMap = getRatingStatsMap(productIds);
+    Map<Long, Integer> soldMap =
+        preloadedSoldMap != null ? preloadedSoldMap : getSoldCountMap(productIds);
+    Map<Long, ProductRatingStat> ratingMap =
+        preloadedRatingMap != null ? preloadedRatingMap : getRatingStatsMap(productIds);
 
     List<ProductSummaryResponse> items = new ArrayList<>();
     for (Product product : products) {
@@ -523,10 +594,82 @@ public class ProductsService {
             ProductListResponse.PaginationInfo.builder()
                 .currentPage(pageNumber)
                 .pageSize(pageSize)
-                .totalItems(pagedProducts.getTotalElements())
-                .totalPages(pagedProducts.getTotalPages())
+                .totalItems(totalItems)
+                .totalPages(totalPages)
                 .build())
         .build();
+  }
+
+  private void sortMatchingProducts(
+      List<Product> products,
+      boolean isBestSellerSort,
+      boolean isRatingSort,
+      boolean isDiscountSort,
+      Map<Long, Integer> soldMap,
+      Map<Long, ProductRatingStat> ratingMap,
+      Map<Long, List<ProductVariant>> variantsByProduct) {
+    Comparator<Product> createdAtDesc =
+        Comparator.comparing(
+                Product::getCreatedAt, Comparator.nullsLast(Comparator.reverseOrder()))
+            .thenComparing(Product::getProductId, Comparator.nullsLast(Comparator.reverseOrder()));
+
+    if (isBestSellerSort) {
+      products.sort(
+          Comparator.comparingInt((Product p) -> soldMap.getOrDefault(p.getProductId(), 0))
+              .reversed()
+              .thenComparing(createdAtDesc));
+      return;
+    }
+
+    if (isRatingSort) {
+      products.sort(
+          Comparator.comparingDouble(
+                  (Product p) ->
+                      ratingMap
+                          .getOrDefault(p.getProductId(), new ProductRatingStat(0.0, 0))
+                          .rating())
+              .reversed()
+              .thenComparing(createdAtDesc));
+      return;
+    }
+
+    if (isDiscountSort) {
+      Map<Long, Double> maxDiscountByProduct = new HashMap<>();
+      for (Product p : products) {
+        List<ProductVariant> pVariants =
+            variantsByProduct.getOrDefault(p.getProductId(), Collections.emptyList());
+        maxDiscountByProduct.put(p.getProductId(), resolveProductMaxDiscountPercent(pVariants));
+      }
+      products.sort(
+          Comparator.comparingDouble(
+                  (Product p) -> maxDiscountByProduct.getOrDefault(p.getProductId(), 0.0))
+              .reversed()
+              .thenComparing(createdAtDesc));
+    }
+  }
+
+  private double resolveProductMaxDiscountPercent(List<ProductVariant> variants) {
+    if (variants == null || variants.isEmpty()) {
+      return 0.0;
+    }
+    double maxDiscount = 0.0;
+    for (ProductVariant v : variants) {
+      if (v.getCompareAtPrice() != null
+          && v.getPrice() != null
+          && v.getCompareAtPrice().compareTo(BigDecimal.ZERO) > 0
+          && v.getCompareAtPrice().compareTo(v.getPrice()) > 0) {
+        double discount =
+            v.getCompareAtPrice()
+                .subtract(v.getPrice())
+                .multiply(BigDecimal.valueOf(100))
+                .divide(v.getCompareAtPrice(), 4, RoundingMode.HALF_UP)
+                .doubleValue();
+        if (discount > maxDiscount) {
+          maxDiscount = discount;
+        }
+      }
+    }
+    return maxDiscount;
   }
 
   // =========================================================================
@@ -936,8 +1079,13 @@ public class ProductsService {
       detailList.add(detail);
     }
 
+    ProductSummaryResponse.CategorySummary rootCategorySummary = toCategorySummary(rootCategory);
+    if (rootCategorySummary != null) {
+      rootCategorySummary.setVariantSchema(resolveEffectiveVariantSchema(rootCategory));
+    }
+
     return ProductCompareResponse.builder()
-        .rootCategory(toCategorySummary(rootCategory))
+        .rootCategory(rootCategorySummary)
         .products(detailList)
         .build();
   }
@@ -1455,7 +1603,8 @@ public class ProductsService {
           CreateProductResponse.CreatedVariantSummary.builder()
               .variantId(savedVariant.getVariantId())
               .sku(savedVariant.getSku())
-              .listPrice(savedVariant.getPrice())
+              .listPrice(resolveVariantListPrice(savedVariant))
+              .salePrice(savedVariant.getPrice())
               .inventory(
                   CreateProductResponse.InventorySummary.builder()
                       .inventoryId(savedInventory.getInventoryId())
@@ -1820,10 +1969,11 @@ public class ProductsService {
 
     Inventory savedInventory = inventoryRepository.save(inventory);
 
-    // Update product basePrice if new variant price is lower
+    // Update product basePrice if new variant sale price is lower
     if (product.getBasePrice() == null
-        || product.getBasePrice().compareTo(request.getListPrice()) > 0) {
-      product.setBasePrice(request.getListPrice());
+        || (savedVariant.getPrice() != null
+            && product.getBasePrice().compareTo(savedVariant.getPrice()) > 0)) {
+      product.setBasePrice(savedVariant.getPrice());
       productRepository.save(product);
     }
 
@@ -1847,7 +1997,8 @@ public class ProductsService {
         .color(savedVariant.getColor())
         .ramGb(savedVariant.getRamGb())
         .romGb(savedVariant.getRomGb())
-        .listPrice(savedVariant.getPrice())
+        .listPrice(resolveVariantListPrice(savedVariant))
+        .salePrice(savedVariant.getPrice())
         .imageUrl(savedVariant.getImageUrl())
         .isActive(true)
         .inventory(
@@ -2240,6 +2391,16 @@ public class ProductsService {
       int sortOrder) {}
 
   private record MinioObjectRef(String bucket, String objectKey) {}
+
+  private static BigDecimal resolveVariantListPrice(ProductVariant variant) {
+    if (variant == null) {
+      return null;
+    }
+    return (variant.getCompareAtPrice() != null
+            && variant.getCompareAtPrice().compareTo(BigDecimal.ZERO) > 0)
+        ? variant.getCompareAtPrice()
+        : variant.getPrice();
+  }
 
   public List<VariantSchemaField> resolveEffectiveVariantSchema(Category category) {
     return ProductVariantHelper.resolveEffectiveVariantSchema(category);

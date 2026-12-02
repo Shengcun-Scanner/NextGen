@@ -5,6 +5,7 @@ import com.wedbackendservice.nextgen.module.product.entity.Review;
 import java.util.List;
 import org.mapstruct.Mapper;
 import org.mapstruct.Mapping;
+import org.mapstruct.Named;
 
 @Mapper(componentModel = "spring")
 public interface ReviewMapper {
@@ -19,6 +20,7 @@ public interface ReviewMapper {
   @Mapping(source = "imageUrls", target = "imageUrls")
   ReviewResponse toResponse(Review review, List<String> imageUrls);
 
+  @Named("maskPhone")
   default String maskPhone(String phone) {
     if (phone == null) {
       return null;

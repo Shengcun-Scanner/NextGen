@@ -692,6 +692,51 @@ class AuthenticationServiceOtpTest {
             ex -> assertThat(((AppException) ex).getReason()).isEqualTo("Spam bình luận"));
   }
 
+  @Test
+  void logout_withoutAuthentication_revokesViaRefreshTokenAndClearsCookieWithoutThrowing()
+      throws Exception {
+    Map<String, String> redisStore = new ConcurrentHashMap<>();
+    TokenRedisService realRedisService = newInMemoryTokenRedisService(redisStore);
+    AuthenticationService service = newAuthenticationServiceWith(realRedisService);
+    JwtDecoder jwtDecoder = newJwtDecoder(realRedisService);
+
+    when(userRepository.findById(100L)).thenReturn(Optional.of(mockUser));
+    when(userRepository.findTokenVersionByUserId(100L))
+        .thenAnswer(inv -> Optional.of(mockUser.getEffectiveTokenVersion()));
+
+    var device1 = issueSessionTokens(service, "otp-anon-d1");
+    var device2 = issueSessionTokens(service, "otp-anon-d2");
+
+    // Simulate expired/missing Bearer auth where SecurityHelper throws UNAUTHENTICATED
+    org.springframework.security.core.context.SecurityContextHolder.clearContext();
+    when(securityHelper.getAuthentication())
+        .thenThrow(new AppException(ErrorCode.UNAUTHENTICATED));
+
+    // Logout using refresh token only: device1 revoked, device2 intact, no 401 thrown
+    service.logout(device1.getRefreshToken());
+    assertThatThrownBy(() -> jwtDecoder.decode(device1.getAccessToken()))
+        .isInstanceOf(JwtException.class);
+    assertThat(jwtDecoder.decode(device2.getAccessToken()).getSubject()).isEqualTo("100");
+
+    // Logout with missing or malformed refresh token also succeeds cleanly
+    service.logout((String) null);
+    service.logout("invalid.jwt.token");
+
+    // Controller always clears refresh cookie and returns 200 OK payload
+    var controller =
+        new com.wedbackendservice.nextgen.module.user.controller.client.AuthenticationController(
+            service);
+    var httpResponse = new org.springframework.mock.web.MockHttpServletResponse();
+    var res = controller.logout(device2.getRefreshToken(), null, httpResponse);
+
+    assertThat(res.getSuccess()).isTrue();
+    assertThat(httpResponse.getHeader(org.springframework.http.HttpHeaders.SET_COOKIE))
+        .contains("nextgen_refresh_token=")
+        .contains("Max-Age=0");
+    assertThatThrownBy(() -> jwtDecoder.decode(device2.getAccessToken()))
+        .isInstanceOf(JwtException.class);
+  }
+
   private AuthenticationService newAuthenticationServiceWith(TokenRedisService redisService) {
     AuthenticationService svc =
         new AuthenticationService(

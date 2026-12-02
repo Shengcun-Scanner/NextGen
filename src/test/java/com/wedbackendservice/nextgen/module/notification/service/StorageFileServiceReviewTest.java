@@ -223,4 +223,89 @@ class StorageFileServiceReviewTest {
 
     verify(minioStorageService, never()).deleteObject(anyString(), anyString());
   }
+
+  @Test
+  void customerCanRequestAndConfirmReturnEvidenceUploadUrls() {
+    when(securityHelper.getCurrentUser()).thenReturn(customer);
+    when(minioStorageService.generatePresignedUploadUrl(
+            eq("reviews"), startsWith("returns/users/7/"), eq("image/png"), anyInt()))
+        .thenReturn("http://localhost:9000/reviews/returns/put-url");
+
+    PresignedUploadRequest req =
+        PresignedUploadRequest.builder()
+            .storageType("RETURNS")
+            .files(
+                List.of(
+                    PresignedUploadRequest.FileItem.builder()
+                        .fileName("proof.png")
+                        .contentType("image/png")
+                        .fileSize(4096L)
+                        .build()))
+            .build();
+
+    List<PresignedUploadItemResponse> items = storageFileService.generatePresignedUrls(req);
+
+    assertThat(items).hasSize(1);
+    assertThat(items.get(0).getBucket()).isEqualTo("reviews");
+    assertThat(items.get(0).getObjectKey()).startsWith("returns/users/7/");
+    verify(tokenRedisService)
+        .saveUploadSession(
+            eq(items.get(0).getUploadId()),
+            argThat(
+                s ->
+                    "RETURNS".equals(s.getStorageType())
+                        && Long.valueOf(7L).equals(s.getOwnerId())),
+            any(Duration.class));
+
+    String key = items.get(0).getObjectKey();
+    String upId = items.get(0).getUploadId();
+    when(tokenRedisService.getUploadSession(upId))
+        .thenReturn(
+            UploadSessionData.builder()
+                .uploadId(upId)
+                .ownerId(7L)
+                .storageType("RETURNS")
+                .bucket("reviews")
+                .objectKey(key)
+                .contentType("image/png")
+                .expectedSize(4096L)
+                .status(UploadSessionData.STATUS_PENDING)
+                .presignedExpiresAtMillis(System.currentTimeMillis() + 60_000L)
+                .build());
+    when(minioStorageService.statObject("reviews", key))
+        .thenReturn(Optional.of(new MinioStorageService.ObjectMetadata(4096L, "etag", "image/png")));
+    when(minioStorageService.readObjectHeader("reviews", key, 16))
+        .thenReturn(
+            new byte[] {
+              (byte) 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0, 0, 0, 0, 0
+            });
+
+    StorageFileResponse confirmed =
+        storageFileService.confirmUpload(
+            ConfirmUploadRequest.builder().uploadId(upId).objectKey(key).build());
+
+    assertThat(confirmed.getStatus()).isEqualTo(UploadSessionData.STATUS_COMPLETED);
+    verify(tokenRedisService, times(1)).addPendingUpload(eq(upId), anyLong());
+  }
+
+  @Test
+  void cleanup_doesNotAutoDeleteConfirmedReturnEvidenceImage() {
+    when(tokenRedisService.getExpiredPendingUploadIds(anyLong(), anyLong()))
+        .thenReturn(java.util.Set.of("ret-1"));
+    when(tokenRedisService.getUploadSession("ret-1"))
+        .thenReturn(
+            UploadSessionData.builder()
+                .uploadId("ret-1")
+                .ownerId(7L)
+                .storageType("RETURNS")
+                .bucket("reviews")
+                .objectKey("returns/users/7/ret-1-proof.png")
+                .status(UploadSessionData.STATUS_COMPLETED)
+                .build());
+
+    storageFileService.cleanupExpiredPendingUploads();
+
+    verify(minioStorageService, never()).deleteObject(anyString(), anyString());
+    verify(tokenRedisService, never()).deleteUploadSession("ret-1");
+  }
 }

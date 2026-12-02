@@ -163,6 +163,11 @@ class ProductsServiceImageTest {
 
     assertThat(response.getProductId()).isEqualTo(50L);
     assertThat(response.getTotalImages()).isEqualTo(1);
+    assertThat(response.getCreatedVariants()).hasSize(1);
+    assertThat(response.getCreatedVariants().get(0).getListPrice())
+        .isEqualByComparingTo(BigDecimal.valueOf(49990000));
+    assertThat(response.getCreatedVariants().get(0).getSalePrice())
+        .isEqualByComparingTo(BigDecimal.valueOf(45990000));
 
     ArgumentCaptor<ProductImage> imageCaptor = ArgumentCaptor.forClass(ProductImage.class);
     verify(productImageRepository).save(imageCaptor.capture());
@@ -633,5 +638,120 @@ class ProductsServiceImageTest {
     productsService.updateProductStatus(60L, req);
     assertThat(pausedVar.getStatus()).isEqualTo("ACTIVE");
     verify(productVariantRepository).saveAll(any());
+  }
+
+  @Test
+  @DisplayName("createVariant returns both listPrice and salePrice and updates product basePrice using salePrice")
+  void createVariant_returnsListAndSalePrice_andUpdatesBasePriceUsingSalePrice() {
+    Category activeCat = Category.builder().categoryId(1L).categoryName("Laptop").isActive(true).build();
+    Product product =
+        Product.builder()
+            .productId(70L)
+            .productName("MacBook Air M3")
+            .category(activeCat)
+            .basePrice(BigDecimal.valueOf(28_000_000))
+            .status("ACTIVE")
+            .build();
+    when(productRepository.findById(70L)).thenReturn(Optional.of(product));
+    when(productVariantRepository.existsBySku("MBA-M3-256")).thenReturn(false);
+    when(productVariantRepository.findByProduct_ProductId(70L)).thenReturn(List.of());
+    when(productVariantRepository.save(any(ProductVariant.class)))
+        .thenAnswer(
+            inv -> {
+              ProductVariant v = inv.getArgument(0);
+              v.setVariantId(701L);
+              return v;
+            });
+    when(inventoryRepository.save(any(Inventory.class)))
+        .thenAnswer(
+            inv -> {
+              Inventory i = inv.getArgument(0);
+              i.setInventoryId(702L);
+              return i;
+            });
+
+    var req =
+        com.wedbackendservice.nextgen.module.product.dto.portal.request.CreateVariantRequest.builder()
+            .sku("MBA-M3-256")
+            .color("Starlight")
+            .listPrice(BigDecimal.valueOf(32_000_000))
+            .salePrice(BigDecimal.valueOf(26_500_000))
+            .initialOnHandQty(10)
+            .minThreshold(3)
+            .build();
+
+    var created = productsService.createVariant(70L, req);
+
+    assertThat(created.getListPrice()).isEqualByComparingTo(BigDecimal.valueOf(32_000_000));
+    assertThat(created.getSalePrice()).isEqualByComparingTo(BigDecimal.valueOf(26_500_000));
+    assertThat(product.getBasePrice()).isEqualByComparingTo(BigDecimal.valueOf(26_500_000));
+    verify(productRepository).save(product);
+  }
+
+  @Test
+  @DisplayName("compareProducts populates variantSchema on rootCategory without breaking CategorySummary")
+  void compareProducts_populatesVariantSchemaOnRootCategory() throws Exception {
+    var schema =
+        List.of(
+            com.wedbackendservice.nextgen.module.product.dto.client.response.VariantSchemaField
+                .builder()
+                .key("color")
+                .label("Màu sắc")
+                .required(true)
+                .storage("COLUMN")
+                .build());
+    Category rootCat =
+        Category.builder()
+            .categoryId(10L)
+            .categoryName("Điện thoại")
+            .isActive(true)
+            .variantSchema(schema)
+            .build();
+    Category childCat =
+        Category.builder()
+            .categoryId(11L)
+            .categoryName("iPhone")
+            .parent(rootCat)
+            .isActive(true)
+            .build();
+    Product p1 =
+        Product.builder()
+            .productId(101L)
+            .productName("iPhone 16")
+            .category(childCat)
+            .brand(brand)
+            .status("ACTIVE")
+            .build();
+    Product p2 =
+        Product.builder()
+            .productId(102L)
+            .productName("iPhone 16 Pro")
+            .category(childCat)
+            .brand(brand)
+            .status("ACTIVE")
+            .build();
+
+    when(productRepository.findById(101L)).thenReturn(Optional.of(p1));
+    when(productRepository.findById(102L)).thenReturn(Optional.of(p2));
+    when(productImageRepository.findByProduct_ProductIdOrderByDisplayOrderAsc(any()))
+        .thenReturn(List.of());
+    when(productSpecRepository.findByProduct_ProductIdOrderBySortOrderAsc(any()))
+        .thenReturn(List.of());
+    when(productVariantRepository.findByProduct_ProductId(any())).thenReturn(List.of());
+    when(reviewRepository.findRatingStatsByProductIds(any())).thenReturn(List.of());
+    when(orderItemRepository.countSoldByProductIds(any())).thenReturn(List.of());
+
+    var compareRes = productsService.compareProducts(List.of(101L, 102L));
+
+    assertThat(compareRes.getRootCategory()).isNotNull();
+    assertThat(compareRes.getRootCategory().getCategoryId()).isEqualTo(10L);
+    assertThat(compareRes.getRootCategory().getVariantSchema()).hasSize(1);
+    assertThat(compareRes.getRootCategory().getVariantSchema().get(0).getKey()).isEqualTo("color");
+
+    // Product detail category summary leaves variantSchema omitted (null -> excluded from JSON)
+    var detailCategory = compareRes.getProducts().get(0).getCategory();
+    assertThat(detailCategory.getVariantSchema()).isNull();
+    String summaryJson = new tools.jackson.databind.ObjectMapper().writeValueAsString(detailCategory);
+    assertThat(summaryJson).doesNotContain("variantSchema");
   }
 }

@@ -44,6 +44,7 @@ public class ProductSummaryResponse {
   @NoArgsConstructor
   @AllArgsConstructor
   @FieldDefaults(level = AccessLevel.PRIVATE)
+  @JsonInclude(JsonInclude.Include.NON_NULL)
   public static class CategorySummary {
     Long categoryId;
     String name;
@@ -53,5 +54,6 @@ public class ProductSummaryResponse {
     String rootCategoryName;
     Boolean isVisible;
     Boolean effectiveVisible;
+    List<VariantSchemaField> variantSchema;
   }
 }

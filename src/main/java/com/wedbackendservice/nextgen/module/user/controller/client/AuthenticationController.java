@@ -190,8 +190,14 @@ public class AuthenticationController {
 
   /** API 11: Đăng xuất */
   @PostMapping("/logout")
-  public ApiResponse<Void> logout(HttpServletResponse httpResponse) throws ParseException {
-    authenticationService.logout();
+  public ApiResponse<Void> logout(
+      @CookieValue(name = REFRESH_COOKIE_NAME, required = false) String cookieRefreshToken,
+      @RequestBody(required = false) RefreshTokenRequest body,
+      HttpServletResponse httpResponse) {
+    String bodyToken = body != null ? body.getRefreshToken() : null;
+    String effectiveRefreshToken =
+        (bodyToken != null && !bodyToken.isBlank()) ? bodyToken : cookieRefreshToken;
+    authenticationService.logout(effectiveRefreshToken);
     clearRefreshCookie(httpResponse);
     return ApiResponse.ok("Đăng xuất tài khoản thành công", null);
   }

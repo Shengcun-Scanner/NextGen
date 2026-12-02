@@ -67,17 +67,26 @@ public class Promotion {
   }
 
   public String resolveStatus(LocalDateTime now) {
-    if (status != null && !status.isBlank()) {
-      return status;
-    }
-    if (Boolean.FALSE.equals(isActive)) {
+    LocalDateTime effectiveNow = now != null ? now : LocalDateTime.now();
+    boolean manuallyPaused =
+        com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.PAUSED
+                .name()
+                .equalsIgnoreCase(status)
+            || (Boolean.FALSE.equals(isActive)
+                && !com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.ENDED
+                    .name()
+                    .equalsIgnoreCase(status));
+    if (manuallyPaused) {
       return com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.PAUSED.name();
     }
-    if (startDate != null && now.isBefore(startDate)) {
-      return com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.UPCOMING.name();
-    }
-    if (endDate != null && now.isAfter(endDate)) {
+    if (com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.ENDED
+            .name()
+            .equalsIgnoreCase(status)
+        || (endDate != null && effectiveNow.isAfter(endDate))) {
       return com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.ENDED.name();
+    }
+    if (startDate != null && effectiveNow.isBefore(startDate)) {
+      return com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.UPCOMING.name();
     }
     return com.wedbackendservice.nextgen.module.voucher.enums.PromotionStatus.ACTIVE.name();
   }

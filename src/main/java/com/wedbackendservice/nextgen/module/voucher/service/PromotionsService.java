@@ -63,6 +63,16 @@ public class PromotionsService {
     return DateTimeUtil.parseIsoDateTime(text, fieldName, false);
   }
 
+  private BigDecimal resolveListPrice(ProductVariant v) {
+    if (v == null) {
+      return BigDecimal.ZERO;
+    }
+    if (v.getCompareAtPrice() != null && v.getCompareAtPrice().compareTo(BigDecimal.ZERO) > 0) {
+      return v.getCompareAtPrice();
+    }
+    return v.getPrice() != null ? v.getPrice() : BigDecimal.ZERO;
+  }
+
   private Map<Long, List<ActivePromotionVariantResponse>> mapVariantsByPromotionIds(
       List<Long> promoIds) {
     if (promoIds == null || promoIds.isEmpty()) {
@@ -97,7 +107,7 @@ public class PromotionsService {
       if (v == null || pv.getPromotion() == null) continue;
       Product prod = v.getProduct();
 
-      BigDecimal listPrice = v.getPrice() != null ? v.getPrice() : BigDecimal.ZERO;
+      BigDecimal listPrice = resolveListPrice(v);
       BigDecimal promoPrice = pv.getPromoPrice() != null ? pv.getPromoPrice() : listPrice;
 
       int discountPercent = 0;
@@ -169,11 +179,58 @@ public class PromotionsService {
             Sort.by(Sort.Direction.DESC, "createdAt")
                 .and(Sort.by(Sort.Direction.DESC, "promotionId")));
 
+    LocalDateTime now = LocalDateTime.now();
+
     Specification<Promotion> spec =
         (root, query, cb) -> {
           List<Predicate> predicates = new ArrayList<>();
           if (StringUtils.hasText(status) && !status.equalsIgnoreCase("ALL")) {
-            predicates.add(cb.equal(cb.upper(root.get("status")), status.trim().toUpperCase()));
+            String target = status.trim().toUpperCase();
+            var upperStatus = cb.upper(cb.coalesce(root.get("status"), ""));
+            var isNotPaused =
+                cb.and(
+                    cb.notEqual(upperStatus, PromotionStatus.PAUSED.name()),
+                    cb.or(
+                        cb.isNull(root.get("isActive")),
+                        cb.isTrue(root.get("isActive")),
+                        cb.equal(upperStatus, PromotionStatus.ENDED.name())));
+            var isNotEnded =
+                cb.and(
+                    cb.notEqual(upperStatus, PromotionStatus.ENDED.name()),
+                    cb.or(
+                        cb.isNull(root.get("endDate")),
+                        cb.greaterThanOrEqualTo(root.get("endDate"), now)));
+
+            if (PromotionStatus.PAUSED.name().equals(target)) {
+              predicates.add(
+                  cb.or(
+                      cb.equal(upperStatus, PromotionStatus.PAUSED.name()),
+                      cb.and(
+                          cb.isFalse(root.get("isActive")),
+                          cb.notEqual(upperStatus, PromotionStatus.ENDED.name()))));
+            } else if (PromotionStatus.ENDED.name().equals(target)) {
+              predicates.add(isNotPaused);
+              predicates.add(
+                  cb.or(
+                      cb.equal(upperStatus, PromotionStatus.ENDED.name()),
+                      cb.and(
+                          cb.isNotNull(root.get("endDate")),
+                          cb.lessThan(root.get("endDate"), now))));
+            } else if (PromotionStatus.UPCOMING.name().equals(target)) {
+              predicates.add(isNotPaused);
+              predicates.add(isNotEnded);
+              predicates.add(cb.isNotNull(root.get("startDate")));
+              predicates.add(cb.greaterThan(root.get("startDate"), now));
+            } else if (PromotionStatus.ACTIVE.name().equals(target)) {
+              predicates.add(isNotPaused);
+              predicates.add(isNotEnded);
+              predicates.add(
+                  cb.or(
+                      cb.isNull(root.get("startDate")),
+                      cb.lessThanOrEqualTo(root.get("startDate"), now)));
+            } else {
+              predicates.add(cb.equal(upperStatus, target));
+            }
           }
           return cb.and(predicates.toArray(new Predicate[0]));
         };
@@ -183,8 +240,6 @@ public class PromotionsService {
     List<Long> promoIds = promotions.stream().map(Promotion::getPromotionId).toList();
     Map<Long, List<ActivePromotionVariantResponse>> variantsByPromoId =
         mapVariantsByPromotionIds(promoIds);
-
-    LocalDateTime now = LocalDateTime.now();
 
     List<AdminPromotionItemResponse> items =
         promotions.stream()
@@ -271,7 +326,7 @@ public class PromotionsService {
             "Không tìm thấy biến thể sản phẩm ID " + item.getVariantId() + "!");
       }
 
-      BigDecimal listPrice = pv.getPrice() != null ? pv.getPrice() : BigDecimal.ZERO;
+      BigDecimal listPrice = resolveListPrice(pv);
       if (item.getPromoPrice().compareTo(listPrice) >= 0) {
         throw new AppException(
             ErrorCode.ERR_PROMO_PRICE_INVALID,

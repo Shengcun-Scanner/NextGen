@@ -72,11 +72,11 @@ public class UsersService {
     User user = securityHelper.getCurrentUser();
 
     String newFullName = request.getFullName().trim();
-    String newPhone = request.getPhone().trim();
+    String newPhone = normalizePhone(request.getPhone());
     String newEmail = request.getEmail().trim().toLowerCase();
 
     String currentFullName = user.getFullName() != null ? user.getFullName().trim() : "";
-    String currentPhone = user.getPhone() != null ? user.getPhone().trim() : "";
+    String currentPhone = normalizePhone(user.getPhone());
     String currentEmail = user.getEmail() != null ? user.getEmail().trim().toLowerCase() : "";
 
     boolean nameChanged = !newFullName.equals(currentFullName);
@@ -354,6 +354,17 @@ public class UsersService {
     userAddressRepository.delete(address);
 
     return DeleteAddressResponse.builder().deletedAddressId(addressId).build();
+  }
+
+  private static String normalizePhone(String phone) {
+    if (phone == null) {
+      return "";
+    }
+    String trimmed = phone.trim();
+    if (trimmed.startsWith("+84") && trimmed.length() == 12) {
+      return "0" + trimmed.substring(3);
+    }
+    return trimmed;
   }
 
   private String maskEmail(String email) {

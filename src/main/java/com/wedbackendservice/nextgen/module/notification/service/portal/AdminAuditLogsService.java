@@ -43,6 +43,20 @@ public class AdminAuditLogsService {
       String entityName,
       LocalDate fromDate,
       LocalDate toDate) {
+    return getLogs(page, size, userId, action, entityName, fromDate, toDate, null);
+  }
+
+  /** API 13.5: nhật ký kiểm toán (chỉ đọc, ADMIN, hỗ trợ từ khóa tìm kiếm). */
+  @Transactional(readOnly = true)
+  public AuditLogListResponse getLogs(
+      int page,
+      int size,
+      Long userId,
+      String action,
+      String entityName,
+      LocalDate fromDate,
+      LocalDate toDate,
+      String search) {
     securityHelper.authenticateAdmin();
 
     int safePage = Math.max(page, 1);
@@ -52,7 +66,7 @@ public class AdminAuditLogsService {
 
     Page<AuditLog> result =
         auditLogRepository.findAll(
-            buildSpecification(userId, action, entityName, fromDate, toDate), pageable);
+            buildSpecification(userId, action, entityName, fromDate, toDate, search), pageable);
 
     return AuditLogListResponse.builder()
         .items(result.getContent().stream().map(auditLogMapper::toResponse).toList())
@@ -61,12 +75,20 @@ public class AdminAuditLogsService {
   }
 
   private Specification<AuditLog> buildSpecification(
-      Long userId, String action, String entityName, LocalDate fromDate, LocalDate toDate) {
+      Long userId,
+      String action,
+      String entityName,
+      LocalDate fromDate,
+      LocalDate toDate,
+      String search) {
     return (root, query, cb) -> {
       List<Predicate> predicates = new ArrayList<>();
+      boolean hasSearch = search != null && !search.isBlank();
+      Join<AuditLog, com.wedbackendservice.nextgen.module.user.entity.User> userJoin = null;
+      if (userId != null || hasSearch) {
+        userJoin = root.join("user", JoinType.LEFT);
+      }
       if (userId != null) {
-        Join<AuditLog, com.wedbackendservice.nextgen.module.user.entity.User> userJoin =
-            root.join("user", JoinType.LEFT);
         predicates.add(cb.equal(userJoin.get("userId"), userId));
       }
       if (action != null && !action.isBlank()) {
@@ -84,6 +106,19 @@ public class AdminAuditLogsService {
         predicates.add(
             cb.lessThanOrEqualTo(
                 root.<LocalDateTime>get("createdAt"), toDate.atTime(LocalTime.MAX)));
+      }
+      if (hasSearch) {
+        if (query != null) {
+          query.distinct(true);
+        }
+        String like = "%" + search.trim().toLowerCase() + "%";
+        predicates.add(
+            cb.or(
+                cb.like(cb.lower(root.get("action")), like),
+                cb.like(cb.lower(root.get("entityName")), like),
+                cb.like(root.get("entityId").as(String.class), like),
+                cb.like(cb.lower(userJoin.get("fullName")), like),
+                cb.like(cb.lower(userJoin.get("email")), like)));
       }
       return cb.and(predicates.toArray(new Predicate[0]));
     };
