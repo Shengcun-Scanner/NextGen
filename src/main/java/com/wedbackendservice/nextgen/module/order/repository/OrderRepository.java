@@ -39,11 +39,9 @@ public interface OrderRepository
   List<Object[]> getCompletedOrderTotals();
 
   @Query(
-      "SELECT COALESCE(o.completedAt, o.createdAt), CASE WHEN o.finalAmount IS NOT NULL THEN o.finalAmount ELSE COALESCE(o.totalAmount, 0) END "
-          + "FROM Order o WHERE o.status = 'COMPLETED' "
-          + "AND (o.paymentStatus IS NULL OR UPPER(o.paymentStatus) <> 'REFUNDED') "
-          + "AND (:afterDate IS NULL OR COALESCE(o.completedAt, o.createdAt) >= :afterDate) "
-          + "ORDER BY COALESCE(o.completedAt, o.createdAt) ASC")
+      "SELECT o.createdAt, CASE WHEN o.finalAmount IS NOT NULL THEN o.finalAmount ELSE COALESCE(o.totalAmount, 0) END "
+          + "FROM Order o WHERE o.status = 'COMPLETED' AND (:afterDate IS NULL OR o.createdAt >= :afterDate) "
+          + "ORDER BY o.createdAt ASC")
   List<Object[]> findCompletedOrderDateAndAmountAfter(
       @Param("afterDate") java.time.LocalDateTime afterDate);
 

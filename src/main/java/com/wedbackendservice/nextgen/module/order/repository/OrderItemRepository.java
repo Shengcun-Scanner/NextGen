@@ -35,7 +35,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COUNT(DISTINCT o.orderId), MAX(oi.price) "
           + "FROM OrderItem oi JOIN oi.order o JOIN oi.variant v JOIN v.product p LEFT JOIN p.category c "
-          + "WHERE o.status IN ('CONFIRMED', 'PREPARING', 'PROCESSING', 'PICKED_UP', 'SHIPPING', 'DELIVERED', 'COMPLETED') "
+          + "WHERE o.status NOT IN ('CANCELLED', 'RETURNING') "
           + "AND (:afterDate IS NULL OR o.createdAt >= :afterDate) "
           + "AND (:filterByCat = false OR c.categoryId IN :categoryIds) "
           + "GROUP BY p.productId")
@@ -49,7 +49,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COUNT(DISTINCT o.orderId), MAX(oi.price) "
           + "FROM OrderItem oi JOIN oi.order o JOIN oi.variant v JOIN v.product p LEFT JOIN p.category c "
-          + "WHERE o.status IN ('CONFIRMED', 'PREPARING', 'PROCESSING', 'PICKED_UP', 'SHIPPING', 'DELIVERED', 'COMPLETED') "
+          + "WHERE o.status NOT IN ('CANCELLED', 'RETURNING') "
           + "AND (:afterDate IS NULL OR o.createdAt >= :afterDate) "
           + "AND (:filterByCat = false OR c.categoryId IN :categoryIds) "
           + "GROUP BY v.variantId, p.productId")
@@ -61,7 +61,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
   @Query(
       "SELECT oi.variant.variantId, COALESCE(SUM(oi.quantity), 0) "
           + "FROM OrderItem oi "
-          + "WHERE oi.order.status IN ('CONFIRMED', 'PREPARING', 'PROCESSING', 'PICKED_UP', 'SHIPPING', 'DELIVERED', 'COMPLETED') AND oi.variant IS NOT NULL "
+          + "WHERE oi.order.status NOT IN ('CANCELLED', 'RETURNING') AND oi.variant IS NOT NULL "
           + "GROUP BY oi.variant.variantId")
   List<Object[]> sumSoldUnitsByVariantForValidOrders();
 
@@ -88,9 +88,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COALESCE(SUM(oi.quantity), 0) "
           + "FROM OrderItem oi JOIN oi.order o LEFT JOIN oi.variant v LEFT JOIN v.product p LEFT JOIN p.category c "
-          + "WHERE o.status = 'COMPLETED' "
-          + "AND (o.paymentStatus IS NULL OR UPPER(o.paymentStatus) <> 'REFUNDED') "
-          + "AND COALESCE(o.completedAt, o.createdAt) >= :afterDate "
+          + "WHERE o.status = 'COMPLETED' AND o.createdAt >= :afterDate "
           + "GROUP BY c.categoryId, c.categoryName")
   List<Object[]> aggregateCompletedRevenueByCategoryAfter(
       @Param("afterDate") LocalDateTime afterDate);
@@ -100,9 +98,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COALESCE(SUM(oi.quantity), 0) "
           + "FROM OrderItem oi JOIN oi.order o LEFT JOIN oi.variant v LEFT JOIN v.product p LEFT JOIN p.brand b "
-          + "WHERE o.status = 'COMPLETED' "
-          + "AND (o.paymentStatus IS NULL OR UPPER(o.paymentStatus) <> 'REFUNDED') "
-          + "AND COALESCE(o.completedAt, o.createdAt) >= :afterDate "
+          + "WHERE o.status = 'COMPLETED' AND o.createdAt >= :afterDate "
           + "GROUP BY b.brandId, b.brandName")
   List<Object[]> aggregateCompletedRevenueByBrandAfter(@Param("afterDate") LocalDateTime afterDate);
 }

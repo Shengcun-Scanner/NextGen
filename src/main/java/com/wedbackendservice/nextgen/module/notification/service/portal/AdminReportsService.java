@@ -61,6 +61,12 @@ public class AdminReportsService {
     return BigDecimal.ZERO;
   }
 
+  private LocalDateTime toLocalDateTime(Object val) {
+    if (val instanceof LocalDateTime ldt) return ldt;
+    if (val instanceof java.sql.Timestamp ts) return ts.toLocalDateTime();
+    return null;
+  }
+
   private List<Long> resolveDescendantCategoryIds(Long categoryId) {
     if (categoryId == null) {
       return List.of(-1L);
@@ -656,6 +662,16 @@ public class AdminReportsService {
 
     String safePeriod = StringUtils.hasText(period) ? period.trim().toUpperCase() : "DAY";
 
+    // Tổng hợp toàn thời gian từ các đơn hàng COMPLETED trực tiếp bằng SQL (khớp với KPI tổng quan)
+    long allTimeTotalOrders = 0L;
+    BigDecimal allTimeTotalRevenue = BigDecimal.ZERO;
+    List<Object[]> allTimeRows = orderRepository.getCompletedOrderTotals();
+    if (allTimeRows != null && !allTimeRows.isEmpty() && allTimeRows.get(0) != null) {
+      Object[] t = allTimeRows.get(0);
+      allTimeTotalOrders = t[0] != null ? ((Number) t[0]).longValue() : 0L;
+      allTimeTotalRevenue = toBigDecimal(t[1]);
+    }
+
     LocalDateTime now = LocalDateTime.now();
     LocalDateTime periodCutoff;
     if ("WEEK".equalsIgnoreCase(safePeriod)) {
@@ -739,7 +755,11 @@ public class AdminReportsService {
     BigDecimal prevMonthRev = BigDecimal.ZERO;
 
     for (Object[] row : orderDateRows) {
-      if (row == null || !(row[0] instanceof LocalDateTime dt)) {
+      if (row == null) {
+        continue;
+      }
+      LocalDateTime dt = toLocalDateTime(row[0]);
+      if (dt == null) {
         continue;
       }
       BigDecimal amt = toBigDecimal(row[1]);
@@ -793,6 +813,8 @@ public class AdminReportsService {
     if (totalOrders <= 0L) {
       return RevenueAnalyticsResponse.builder()
           .period(safePeriod)
+          .allTimeTotalRevenue(allTimeTotalRevenue)
+          .allTimeTotalOrders(allTimeTotalOrders)
           .totalRevenue(BigDecimal.ZERO)
           .totalOrders(0L)
           .averageOrderValue(BigDecimal.ZERO)
@@ -917,6 +939,8 @@ public class AdminReportsService {
 
     return RevenueAnalyticsResponse.builder()
         .period(safePeriod)
+        .allTimeTotalRevenue(allTimeTotalRevenue)
+        .allTimeTotalOrders(allTimeTotalOrders)
         .totalRevenue(totalRevenue)
         .totalOrders(totalOrders)
         .averageOrderValue(avgOrderValue)
