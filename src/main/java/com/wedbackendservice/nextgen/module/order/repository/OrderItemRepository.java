@@ -88,7 +88,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COALESCE(SUM(oi.quantity), 0) "
           + "FROM OrderItem oi JOIN oi.order o LEFT JOIN oi.variant v LEFT JOIN v.product p LEFT JOIN p.category c "
-          + "WHERE o.status = 'COMPLETED' AND o.createdAt >= :afterDate "
+          + "WHERE o.status = 'COMPLETED' AND COALESCE(o.completedAt, o.createdAt) >= :afterDate "
           + "GROUP BY c.categoryId, c.categoryName")
   List<Object[]> aggregateCompletedRevenueByCategoryAfter(
       @Param("afterDate") LocalDateTime afterDate);
@@ -98,7 +98,7 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
           + "COALESCE(SUM(CASE WHEN oi.totalPrice IS NOT NULL THEN oi.totalPrice ELSE COALESCE(oi.price, 0) * COALESCE(oi.quantity, 1) END), 0), "
           + "COALESCE(SUM(oi.quantity), 0) "
           + "FROM OrderItem oi JOIN oi.order o LEFT JOIN oi.variant v LEFT JOIN v.product p LEFT JOIN p.brand b "
-          + "WHERE o.status = 'COMPLETED' AND o.createdAt >= :afterDate "
+          + "WHERE o.status = 'COMPLETED' AND COALESCE(o.completedAt, o.createdAt) >= :afterDate "
           + "GROUP BY b.brandId, b.brandName")
   List<Object[]> aggregateCompletedRevenueByBrandAfter(@Param("afterDate") LocalDateTime afterDate);
 }

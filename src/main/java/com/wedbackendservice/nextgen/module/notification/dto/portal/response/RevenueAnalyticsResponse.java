@@ -14,6 +14,8 @@ import lombok.experimental.FieldDefaults;
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public class RevenueAnalyticsResponse {
   String period; // "DAY", "WEEK", "MONTH"
+  BigDecimal allTimeTotalRevenue;
+  Long allTimeTotalOrders;
   BigDecimal totalRevenue;
   Long totalOrders;
   BigDecimal averageOrderValue;

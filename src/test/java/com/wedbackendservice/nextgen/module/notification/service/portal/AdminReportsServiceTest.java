@@ -66,6 +66,8 @@ class AdminReportsServiceTest {
 
   @Test
   void getRevenueAnalytics_usesAggregatedSqlWithoutLoadingOrderEntities() {
+    when(orderRepository.getCompletedOrderTotals())
+        .thenReturn(List.<Object[]>of(new Object[] {14L, BigDecimal.valueOf(350_000_000L)}));
     when(orderRepository.findCompletedOrderDateAndAmountAfter(any(LocalDateTime.class)))
         .thenReturn(
             List.<Object[]>of(
@@ -80,12 +82,15 @@ class AdminReportsServiceTest {
 
     var analytics = adminReportsService.getRevenueAnalytics("DAY");
 
+    assertThat(analytics.getAllTimeTotalOrders()).isEqualTo(14L);
+    assertThat(analytics.getAllTimeTotalRevenue())
+        .isEqualByComparingTo(BigDecimal.valueOf(350_000_000L));
     assertThat(analytics.getTotalOrders()).isEqualTo(2L);
     assertThat(analytics.getTotalRevenue()).isEqualByComparingTo(BigDecimal.valueOf(30_000_000L));
     assertThat(analytics.getByCategory()).hasSize(1);
     assertThat(analytics.getByBrand()).hasSize(1);
     verify(orderRepository, never()).findCompletedOrdersForReports();
-    verify(orderRepository, never()).getCompletedOrderTotals();
+    verify(orderRepository).getCompletedOrderTotals();
   }
 
   @Test
@@ -94,6 +99,8 @@ class AdminReportsServiceTest {
     LocalDateTime prevMonthOrderDate =
         now.minusMonths(1).toLocalDate().withDayOfMonth(15).atTime(12, 0);
 
+    when(orderRepository.getCompletedOrderTotals())
+        .thenReturn(List.<Object[]>of(new Object[] {3L, BigDecimal.valueOf(45_000_000L)}));
     when(orderRepository.findCompletedOrderDateAndAmountAfter(any(LocalDateTime.class)))
         .thenReturn(
             List.<Object[]>of(
@@ -109,6 +116,9 @@ class AdminReportsServiceTest {
 
     var analytics = adminReportsService.getRevenueAnalytics("DAY");
 
+    assertThat(analytics.getAllTimeTotalOrders()).isEqualTo(3L);
+    assertThat(analytics.getAllTimeTotalRevenue())
+        .isEqualByComparingTo(BigDecimal.valueOf(45_000_000L));
     assertThat(analytics.getTotalOrders()).isEqualTo(2L);
     assertThat(analytics.getTotalRevenue()).isEqualByComparingTo(BigDecimal.valueOf(30_000_000L));
     assertThat(analytics.getAverageOrderValue())
@@ -125,5 +135,22 @@ class AdminReportsServiceTest {
     verify(orderItemRepository).aggregateCompletedRevenueByCategoryAfter(cutoffCaptor.capture());
     assertThat(cutoffCaptor.getValue()).isEqualTo(now.minusDays(6).toLocalDate().atStartOfDay());
     verify(orderItemRepository).aggregateCompletedRevenueByBrandAfter(cutoffCaptor.getValue());
+  }
+
+  @Test
+  void getRevenueAnalytics_emptyCurrentPeriod_stillReturnsAllTimeCompletedTotals() {
+    when(orderRepository.getCompletedOrderTotals())
+        .thenReturn(List.<Object[]>of(new Object[] {14L, BigDecimal.valueOf(350_000_000L)}));
+    when(orderRepository.findCompletedOrderDateAndAmountAfter(any(LocalDateTime.class)))
+        .thenReturn(List.of());
+
+    var analytics = adminReportsService.getRevenueAnalytics("DAY");
+
+    assertThat(analytics.getAllTimeTotalOrders()).isEqualTo(14L);
+    assertThat(analytics.getAllTimeTotalRevenue())
+        .isEqualByComparingTo(BigDecimal.valueOf(350_000_000L));
+    assertThat(analytics.getTotalOrders()).isEqualTo(0L);
+    assertThat(analytics.getTotalRevenue()).isEqualByComparingTo(BigDecimal.ZERO);
+    assertThat(analytics.getTimeline()).hasSize(7);
   }
 }
