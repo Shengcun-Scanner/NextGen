@@ -19,20 +19,10 @@ public class CartPersistenceAdapter implements CartPort {
   @Override
   public void clearCartItems(Long userId, Collection<Long> variantIds) {
     if (userId != null && variantIds != null && !variantIds.isEmpty()) {
-      try {
-        cartRepository
-            .findByUserId(userId)
-            .ifPresent(
-                cart -> {
-                  for (Long vId : variantIds) {
-                    cartItemRepository
-                        .findByCartIdAndVariantId(cart.getCartId(), vId)
-                        .ifPresent(cartItemRepository::delete);
-                  }
-                });
-      } catch (Exception ex) {
-        log.warn("[CartAdapter] Xóa giỏ hàng thất bại cho user {}: {}", userId, ex.getMessage());
-      }
+      cartRepository
+          .findByUserId(userId)
+          .ifPresent(
+              cart -> cartItemRepository.deleteByCartIdAndVariantIdIn(cart.getCartId(), variantIds));
     }
   }
 }

@@ -135,6 +135,7 @@ public class ReturnsService {
     }
 
     boolean hasNewItems = request.getItems() != null && !request.getItems().isEmpty();
+    List<ReturnItemRequest> sanitizedItems = null;
     if (!hasNewItems) {
       boolean hasExistingReturn =
           returnRequestRepository.existsByOrder_OrderIdAndStatusIn(
@@ -147,6 +148,60 @@ public class ReturnsService {
         throw new AppException(ErrorCode.DUPLICATE_RETURN_REQUEST);
       }
     } else {
+      List<OrderItem> orderItems = orderItemRepository.findByOrderId(order.getOrderId());
+      Map<Long, OrderItem> orderItemByVariant = new HashMap<>();
+      Map<Long, Integer> purchasedQtyByVariant = new HashMap<>();
+      for (OrderItem oi : orderItems) {
+        if (oi.getVariant() != null && oi.getVariant().getVariantId() != null) {
+          Long vId = oi.getVariant().getVariantId();
+          orderItemByVariant.putIfAbsent(vId, oi);
+          purchasedQtyByVariant.merge(
+              vId, oi.getQuantity() != null ? oi.getQuantity() : 0, Integer::sum);
+        }
+      }
+
+      sanitizedItems = new ArrayList<>();
+      Map<Long, Integer> requestedQtyByVariant = new HashMap<>();
+      for (ReturnItemRequest reqItem : request.getItems()) {
+        if (reqItem.getVariantId() == null
+            || reqItem.getQuantity() == null
+            || reqItem.getQuantity() <= 0) {
+          throw new AppException(
+              ErrorCode.INVALID_REQUEST, "Thông tin sản phẩm đổi trả không hợp lệ.");
+        }
+        OrderItem dbItem = orderItemByVariant.get(reqItem.getVariantId());
+        if (dbItem == null) {
+          throw new AppException(
+              ErrorCode.INVALID_REQUEST,
+              "Sản phẩm (variantId " + reqItem.getVariantId() + ") không thuộc đơn hàng.");
+        }
+        int totalRequested =
+            requestedQtyByVariant.merge(reqItem.getVariantId(), reqItem.getQuantity(), Integer::sum);
+        int purchasedQty = purchasedQtyByVariant.getOrDefault(reqItem.getVariantId(), 0);
+        if (totalRequested > purchasedQty) {
+          throw new AppException(
+              ErrorCode.INVALID_REQUEST,
+              "Số lượng đổi trả vượt quá số lượng đã mua (tối đa: " + purchasedQty + ").");
+        }
+
+        ProductVariant v = dbItem.getVariant();
+        String actualProductName =
+            StringUtils.hasText(dbItem.getProductNameSnapshot())
+                ? dbItem.getProductNameSnapshot()
+                : (v.getProduct() != null ? v.getProduct().getProductName() : null);
+        String actualSku =
+            StringUtils.hasText(dbItem.getSkuSnapshot()) ? dbItem.getSkuSnapshot() : v.getSku();
+
+        sanitizedItems.add(
+            ReturnItemRequest.builder()
+                .variantId(v.getVariantId())
+                .productName(actualProductName)
+                .sku(actualSku)
+                .quantity(reqItem.getQuantity())
+                .unitPrice(dbItem.getUnitPrice())
+                .build());
+      }
+
       List<ReturnRequest> existingReturns =
           returnRequestRepository
               .findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(order.getOrderId()))
@@ -158,7 +213,7 @@ public class ReturnsService {
                           || "APPROVED".equalsIgnoreCase(r.getStatus()))
               .toList();
       if (!existingReturns.isEmpty()) {
-        for (ReturnItemRequest reqItem : request.getItems()) {
+        for (ReturnItemRequest reqItem : sanitizedItems) {
           for (ReturnRequest exRet : existingReturns) {
             if (isItemMatchingExisting(reqItem, exRet)) {
               if ("APPROVED".equalsIgnoreCase(exRet.getStatus())) {
@@ -205,9 +260,9 @@ public class ReturnsService {
     }
 
     String requestedItemsJson = null;
-    if (request.getItems() != null && !request.getItems().isEmpty()) {
+    if (sanitizedItems != null && !sanitizedItems.isEmpty()) {
       try {
-        requestedItemsJson = objectMapper.writeValueAsString(request.getItems());
+        requestedItemsJson = objectMapper.writeValueAsString(sanitizedItems);
       } catch (Exception e) {
         log.warn("Cannot serialize requestedItems: {}", e.getMessage());
       }
@@ -533,20 +588,49 @@ public class ReturnsService {
                   Collectors.toMap(
                       oi -> oi.getVariant().getVariantId(), OrderItem::getQuantity, Integer::sum));
 
+      Map<Long, Integer> previouslyRestockedByVariant = new HashMap<>();
+      List<ReturnRequest> previousApprovedReturns =
+          returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(
+              List.of(order.getOrderId()));
+      for (ReturnRequest prev : previousApprovedReturns) {
+        if (!Objects.equals(prev.getReturnId(), returnRequest.getReturnId())
+            && ReturnStatus.APPROVED.name().equalsIgnoreCase(prev.getStatus())
+            && StringUtils.hasText(prev.getRestockedItems())) {
+          try {
+            List<RestockItemRequest> prevItems =
+                objectMapper.readValue(
+                    prev.getRestockedItems(), new TypeReference<List<RestockItemRequest>>() {});
+            for (RestockItemRequest prevItem : prevItems) {
+              if (prevItem.getVariantId() != null && prevItem.getQuantity() != null) {
+                previouslyRestockedByVariant.merge(
+                    prevItem.getVariantId(), prevItem.getQuantity(), Integer::sum);
+              }
+            }
+          } catch (Exception e) {
+            log.warn("Cannot parse restockedItems for return #{}: {}", prev.getReturnId(), e.getMessage());
+          }
+        }
+      }
+
+      Map<Long, Integer> requestedRestockByVariant = new HashMap<>();
       for (RestockItemRequest item : request.getRestockItems()) {
         if (item.getVariantId() == null || item.getQuantity() == null || item.getQuantity() <= 0) {
           throw new AppException(
               ErrorCode.INVALID_REQUEST, "Sản phẩm hoặc số lượng hoàn kho không hợp lệ.");
         }
-        Integer maxAllowed = orderVariantQtyMap.get(item.getVariantId());
-        if (maxAllowed == null) {
+        Integer purchasedQty = orderVariantQtyMap.get(item.getVariantId());
+        if (purchasedQty == null) {
           throw new AppException(
               ErrorCode.INVALID_REQUEST,
               "Sản phẩm (variantId "
                   + item.getVariantId()
                   + ") không thuộc đơn hàng được đổi trả.");
         }
-        if (item.getQuantity() > maxAllowed) {
+        int alreadyRestocked = previouslyRestockedByVariant.getOrDefault(item.getVariantId(), 0);
+        int maxAllowed = Math.max(0, purchasedQty - alreadyRestocked);
+        int totalRequested =
+            requestedRestockByVariant.merge(item.getVariantId(), item.getQuantity(), Integer::sum);
+        if (totalRequested > maxAllowed) {
           throw new AppException(
               ErrorCode.INVALID_REQUEST,
               "Số lượng hoàn kho vượt quá số lượng trong đơn hàng (tối đa: " + maxAllowed + ").");
@@ -677,6 +761,13 @@ public class ReturnsService {
       User currentUser,
       LocalDateTime now,
       String inspector) {
+    if (returnRequest.getOrder() != null && returnRequest.getOrder().getOrderId() != null) {
+      Order lockedOrder =
+          orderRepository
+              .findByIdForUpdate(returnRequest.getOrder().getOrderId())
+              .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+      returnRequest.setOrder(lockedOrder);
+    }
     validateApproval(returnRequest, request);
 
     returnRequest.setStatus(ReturnStatus.APPROVED.name());

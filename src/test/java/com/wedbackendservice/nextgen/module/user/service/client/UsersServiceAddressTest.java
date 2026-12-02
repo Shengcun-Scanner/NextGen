@@ -209,4 +209,44 @@ class UsersServiceAddressTest {
         .saveProfileUpdateSession(any(), sessionCaptor.capture(), any(Long.class));
     assertThat(sessionCaptor.getValue().getPhone()).isEqualTo("0912345678");
   }
+
+  @Test
+  void requestProfileUpdate_and_resendProfileUpdateOtp_enforceOtpRateLimit() {
+    ProfileUpdateRequest req =
+        ProfileUpdateRequest.builder()
+            .fullName("Tran Thu Huyen Updated")
+            .phone("0987654321")
+            .email("huyen.tran@phoneshop.vn")
+            .build();
+    when(tokenRedisService.isOtpSendingBlockedForTarget("huyen.tran@phoneshop.vn")).thenReturn(true);
+
+    assertThatThrownBy(() -> usersService.requestProfileUpdate(req))
+        .isInstanceOf(AppException.class)
+        .satisfies(
+            ex ->
+                assertThat(((AppException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.OTP_SEND_LIMIT_EXCEEDED));
+
+    when(tokenRedisService.getProfileUpdateSession("otp_profile_1"))
+        .thenReturn(
+            ProfileUpdateSessionData.builder()
+                .userId(105L)
+                .email("huyen.tran@phoneshop.vn")
+                .lastSentAt(java.time.Instant.now().minusSeconds(120))
+                .build());
+    when(tokenRedisService.isOtpSendingBlockedForIp(any())).thenReturn(true);
+
+    assertThatThrownBy(
+            () ->
+                usersService.resendProfileUpdateOtp(
+                    com.wedbackendservice.nextgen.module.user.dto.client.request
+                        .ProfileResendOtpRequest.builder()
+                        .otpSessionToken("otp_profile_1")
+                        .build()))
+        .isInstanceOf(AppException.class)
+        .satisfies(
+            ex ->
+                assertThat(((AppException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.OTP_SEND_LIMIT_EXCEEDED));
+  }
 }

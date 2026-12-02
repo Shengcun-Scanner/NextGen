@@ -84,6 +84,7 @@ public class AdminPaymentsService {
     long refunded = 0;
     BigDecimal totalCollected = BigDecimal.ZERO;
     BigDecimal totalPending = BigDecimal.ZERO;
+    BigDecimal totalRefundPending = BigDecimal.ZERO;
     BigDecimal totalRefunded = BigDecimal.ZERO;
     Map<String, BigDecimal> collectedByMethod = new TreeMap<>();
 
@@ -100,10 +101,11 @@ public class AdminPaymentsService {
         collectedByMethod.merge(method, amount, BigDecimal::add);
       } else if (PaymentStatus.PENDING.name().equals(status)
           || PaymentStatus.UNPAID.name().equals(status)
-          || PaymentStatus.CUSTOMER_NOTIFIED.name().equals(status)
-          || PaymentStatus.REFUND_PENDING.name().equals(status)) {
+          || PaymentStatus.CUSTOMER_NOTIFIED.name().equals(status)) {
         pending += count;
         totalPending = totalPending.add(amount);
+      } else if (PaymentStatus.REFUND_PENDING.name().equals(status)) {
+        totalRefundPending = totalRefundPending.add(amount);
       } else if (PaymentStatus.REFUNDED.name().equals(status)
           || PaymentStatus.PARTIALLY_REFUNDED.name().equals(status)) {
         refunded += count;
@@ -124,6 +126,7 @@ public class AdminPaymentsService {
         .refundedTransactions(refunded)
         .totalCollected(totalCollected)
         .totalPending(totalPending)
+        .totalRefundPending(totalRefundPending)
         .totalRefunded(totalRefunded)
         .collectedByMethod(collectedByMethod)
         .build();

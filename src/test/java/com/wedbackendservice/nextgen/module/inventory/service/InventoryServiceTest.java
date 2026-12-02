@@ -79,10 +79,10 @@ class InventoryServiceTest {
     Inventory inv =
         Inventory.builder().inventoryId(1L).variant(variant).quantity(1).reservedQuantity(2).build();
 
+    when(orderRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(order));
     when(inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
             500L, InventoryTransactionType.EXPORT.name()))
         .thenReturn(false);
-    when(orderRepository.findById(500L)).thenReturn(Optional.of(order));
     when(stockReservationRepository.findByOrder_OrderIdAndStatus(500L, ReservationStatus.RESERVED))
         .thenReturn(List.of(reservation));
     when(inventoryRepository.findWithLockByVariantId(101L)).thenReturn(Optional.of(inv));
@@ -130,10 +130,10 @@ class InventoryServiceTest {
     Inventory inv200 =
         Inventory.builder().inventoryId(20L).variant(variant200).quantity(5).reservedQuantity(1).build();
 
+    when(orderRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(order));
     when(inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
             500L, InventoryTransactionType.EXPORT.name()))
         .thenReturn(false);
-    when(orderRepository.findById(500L)).thenReturn(Optional.of(order));
     when(stockReservationRepository.findByOrder_OrderIdAndStatus(500L, ReservationStatus.RESERVED))
         .thenReturn(List.of(res200, res100));
     when(inventoryRepository.findWithLockByVariantId(100L)).thenReturn(Optional.of(inv100));
@@ -185,15 +185,15 @@ class InventoryServiceTest {
     Inventory inv =
         Inventory.builder().inventoryId(3L).variant(variant).quantity(1).reservedQuantity(0).build();
 
+    when(orderRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(order));
     when(inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
             500L, InventoryTransactionType.EXPORT.name()))
         .thenReturn(false);
-    when(orderRepository.findById(500L)).thenReturn(Optional.of(order));
     when(stockReservationRepository.findByOrder_OrderIdAndStatus(500L, ReservationStatus.RESERVED))
         .thenReturn(List.of());
     when(orderItemRepository.findByOrderId(500L)).thenReturn(List.of(item));
     when(inventoryRepository.findWithLockByVariantId(301L)).thenReturn(Optional.of(inv));
-    when(inventoryRepository.deductStockAndReservedAtomic(
+    when(inventoryRepository.deductAvailableStockAtomic(
             eq(301L), eq(2), any(LocalDateTime.class)))
         .thenReturn(0);
 
@@ -205,5 +205,38 @@ class InventoryServiceTest {
                     .isEqualTo(ErrorCode.INSUFFICIENT_STOCK));
 
     verify(inventoryTransactionRepository, never()).save(any(InventoryTransaction.class));
+  }
+
+  @Test
+  @DisplayName(
+      "restockReturnOrder khóa Order và khóa Inventory theo variantId tăng dần trước khi nhập hoàn kho")
+  void restockReturnOrder_LocksOrderAndVariantsInAscendingVariantIdOrder() {
+    ProductVariant variant200 = ProductVariant.builder().variantId(200L).sku("SKU-200").build();
+    ProductVariant variant100 = ProductVariant.builder().variantId(100L).sku("SKU-100").build();
+    OrderItem item200 = OrderItem.builder().orderItemId(2L).order(order).variant(variant200).quantity(1).build();
+    OrderItem item100 = OrderItem.builder().orderItemId(1L).order(order).variant(variant100).quantity(2).build();
+    Inventory inv100 = Inventory.builder().inventoryId(10L).variant(variant100).quantity(5).build();
+    Inventory inv200 = Inventory.builder().inventoryId(20L).variant(variant200).quantity(3).build();
+
+    when(orderRepository.findByIdForUpdate(500L)).thenReturn(Optional.of(order));
+    when(inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
+            500L, InventoryTransactionType.RETURN.name()))
+        .thenReturn(false);
+    when(inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
+            500L, InventoryTransactionType.EXPORT.name()))
+        .thenReturn(true);
+    when(orderItemRepository.findByOrderId(500L)).thenReturn(List.of(item200, item100));
+    when(inventoryRepository.findWithLockByVariantId(100L)).thenReturn(Optional.of(inv100));
+    when(inventoryRepository.findWithLockByVariantId(200L)).thenReturn(Optional.of(inv200));
+
+    int count = inventoryService.restockReturnOrder(500L, operator, "Hoàn hàng", true);
+
+    assertThat(count).isEqualTo(2);
+    InOrder lockOrder = inOrder(orderRepository, inventoryRepository);
+    lockOrder.verify(orderRepository).findByIdForUpdate(500L);
+    lockOrder.verify(inventoryRepository).findWithLockByVariantId(100L);
+    lockOrder.verify(inventoryRepository).increaseQuantityAtomic(eq(100L), eq(2), any(LocalDateTime.class));
+    lockOrder.verify(inventoryRepository).findWithLockByVariantId(200L);
+    lockOrder.verify(inventoryRepository).increaseQuantityAtomic(eq(200L), eq(1), any(LocalDateTime.class));
   }
 }

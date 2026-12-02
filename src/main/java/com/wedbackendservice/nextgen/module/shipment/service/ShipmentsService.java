@@ -36,6 +36,7 @@ import com.wedbackendservice.nextgen.module.shipment.enums.ShipmentStatus;
 import com.wedbackendservice.nextgen.module.shipment.mapper.ShipmentMapper;
 import com.wedbackendservice.nextgen.module.shipment.repository.ShipmentRepository;
 import com.wedbackendservice.nextgen.module.user.entity.User;
+import com.wedbackendservice.nextgen.module.user.enums.Role;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -78,7 +79,7 @@ public class ShipmentsService {
    * số điện thoại (chỉ để lại 3 số cuối), che địa chỉ chi tiết. Làm sạch timeline: không để lộ mã
    * kho nội bộ MB02/MB03 và ghi chú nội bộ.
    */
-  public ShipmentTrackResponse trackShipment(String trackingCode) {
+  public ShipmentTrackResponse trackShipment(String trackingCode, String phone) {
     if (trackingCode == null || trackingCode.trim().isBlank()) {
       throw new AppException(ErrorCode.INVALID_REQUEST, "Mã tra cứu không được để trống");
     }
@@ -89,6 +90,42 @@ public class ShipmentsService {
             .orElseThrow(() -> new AppException(ErrorCode.SHIPMENT_NOT_FOUND));
 
     Order order = shipment.getOrder();
+
+    User currentUser = null;
+    try {
+      currentUser = securityHelper.getCurrentUser();
+    } catch (AppException ignored) {
+      // Anonymous or unauthenticated caller
+    }
+
+    boolean isPrivilegedOrOwner = false;
+    if (currentUser != null) {
+      boolean isStaffOrAdmin =
+          currentUser.getRole() == Role.ADMIN || currentUser.getRole() == Role.STAFF;
+      boolean isOwner =
+          order != null
+              && order.getUser() != null
+              && Objects.equals(order.getUser().getUserId(), currentUser.getUserId());
+      isPrivilegedOrOwner = isStaffOrAdmin || isOwner;
+    }
+
+    if (!isPrivilegedOrOwner) {
+      String recipientPhone = order != null ? order.getRecipientPhone() : null;
+      String normalizedInput = phone != null ? phone.replaceAll("\\D", "") : "";
+      String normalizedRecipient =
+          recipientPhone != null ? recipientPhone.replaceAll("\\D", "") : "";
+      boolean phoneMatches =
+          !normalizedInput.isEmpty()
+              && !normalizedRecipient.isEmpty()
+              && (normalizedInput.equals(normalizedRecipient)
+                  || (normalizedInput.length() == 4
+                      && normalizedRecipient.endsWith(normalizedInput)));
+      if (!phoneMatches) {
+        throw new AppException(
+            ErrorCode.FORBIDDEN,
+            "Vui lòng cung cấp đúng 4 số cuối hoặc số điện thoại người nhận để tra cứu vận đơn.");
+      }
+    }
 
     List<ShipmentTrackItem> items = new ArrayList<>();
     if (order != null) {

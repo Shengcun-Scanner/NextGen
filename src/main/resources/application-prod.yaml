@@ -10,3 +10,7 @@ app:
     demo-enabled: false
   auth:
     cookie-secure: true
+  cors:
+    allow-localhost-patterns: false
+  swagger:
+    public-enabled: false

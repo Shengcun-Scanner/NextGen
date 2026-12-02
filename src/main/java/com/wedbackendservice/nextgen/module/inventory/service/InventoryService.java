@@ -52,6 +52,14 @@ public class InventoryService {
       return true;
     }
 
+    Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+    if (order == null || "CANCELLED".equalsIgnoreCase(order.getStatus())) {
+      log.error(
+          "[InventoryService] Cannot reserve stock: Order #{} not found or already CANCELLED",
+          orderId);
+      return false;
+    }
+
     // 1. Kiểm tra đã có reservation hợp lệ chưa (Idempotency chống giữ 2 lần)
     boolean alreadyReserved =
         stockReservationRepository.existsByOrder_OrderIdAndStatusIn(
@@ -61,14 +69,6 @@ public class InventoryService {
           "[InventoryService] Order #{} already has active stock reservation, skipping duplicate reserve",
           orderId);
       return true;
-    }
-
-    Order order = orderRepository.findById(orderId).orElse(null);
-    if (order == null || "CANCELLED".equalsIgnoreCase(order.getStatus())) {
-      log.error(
-          "[InventoryService] Cannot reserve stock: Order #{} not found or already CANCELLED",
-          orderId);
-      return false;
     }
 
     LocalDateTime now = LocalDateTime.now();
@@ -133,6 +133,7 @@ public class InventoryService {
    */
   @Transactional
   public boolean releaseStockForOrder(Long orderId, String reason) {
+    orderRepository.findByIdForUpdate(orderId);
     List<StockReservation> reservations =
         stockReservationRepository.findByOrder_OrderIdAndStatus(
             orderId, ReservationStatus.RESERVED);
@@ -166,6 +167,11 @@ public class InventoryService {
    */
   @Transactional
   public boolean exportStockForOrder(Long orderId, User operator, String exportNote) {
+    Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+    if (order == null) {
+      return false;
+    }
+
     boolean alreadyExported =
         inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
             orderId, InventoryTransactionType.EXPORT.name());
@@ -174,11 +180,6 @@ public class InventoryService {
           "[InventoryService] Order #{} already has physical stock exported (MB03), skipping duplicate",
           orderId);
       return true;
-    }
-
-    Order order = orderRepository.findById(orderId).orElse(null);
-    if (order == null) {
-      return false;
     }
 
     LocalDateTime now = LocalDateTime.now();
@@ -241,7 +242,7 @@ public class InventoryService {
               inventoryRepository.findWithLockByVariantId(variant.getVariantId()).orElse(null);
           int qtyBefore = inv != null ? inv.getOnHandQty() : 0;
           int updated =
-              inventoryRepository.deductStockAndReservedAtomic(
+              inventoryRepository.deductAvailableStockAtomic(
                   variant.getVariantId(), item.getQuantity(), now);
           if (updated == 0) {
             throw new AppException(
@@ -308,6 +309,11 @@ public class InventoryService {
    */
   @Transactional
   public int restockReturnOrder(Long orderId, User operator, String returnReason, boolean isIntact) {
+    Order order = orderRepository.findByIdForUpdate(orderId).orElse(null);
+    if (order == null) {
+      return 0;
+    }
+
     boolean alreadyReturned =
         inventoryTransactionRepository.existsByOrder_OrderIdAndTransactionType(
             orderId, InventoryTransactionType.RETURN.name());
@@ -315,11 +321,6 @@ public class InventoryService {
       log.info(
           "[InventoryService] Order #{} already has return restocked (MB04), skipping duplicate",
           orderId);
-      return 0;
-    }
-
-    Order order = orderRepository.findById(orderId).orElse(null);
-    if (order == null) {
       return 0;
     }
 
@@ -331,7 +332,13 @@ public class InventoryService {
     int restockedCount = 0;
     if (wasExported) {
       // Đã xuất kho vật lý -> Xử lý nhập hoàn hoặc chuyển kho kiểm định/thanh lý theo MB04
-      List<OrderItem> items = orderItemRepository.findByOrderId(orderId);
+      List<OrderItem> items =
+          orderItemRepository.findByOrderId(orderId).stream()
+              .sorted(
+                  Comparator.comparing(
+                      item -> item.getVariant() != null ? item.getVariant().getVariantId() : null,
+                      Comparator.nullsLast(Comparator.naturalOrder())))
+              .toList();
       for (OrderItem item : items) {
         ProductVariant variant = item.getVariant();
         if (variant != null) {

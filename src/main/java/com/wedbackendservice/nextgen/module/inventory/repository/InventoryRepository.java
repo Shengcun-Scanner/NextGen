@@ -54,7 +54,7 @@ public interface InventoryRepository
   @Modifying(flushAutomatically = true)
   @Query(
       "UPDATE Inventory i SET i.reservedQuantity = i.reservedQuantity + :qty, i.updatedAt = :now "
-          + "WHERE i.variant.variantId = :variantId AND (i.quantity - i.reservedQuantity) >= :qty")
+          + "WHERE i.variant.variantId = :variantId AND :qty > 0 AND (i.quantity - i.reservedQuantity) >= :qty")
   int reserveStockAtomic(
       @Param("variantId") Long variantId, @Param("qty") int qty, @Param("now") LocalDateTime now);
 
@@ -71,6 +71,13 @@ public interface InventoryRepository
           + "i.reservedQuantity = CASE WHEN i.reservedQuantity >= :qty THEN i.reservedQuantity - :qty ELSE 0 END, "
           + "i.updatedAt = :now WHERE i.variant.variantId = :variantId AND i.quantity >= :qty")
   int deductStockAndReservedAtomic(
+      @Param("variantId") Long variantId, @Param("qty") int qty, @Param("now") LocalDateTime now);
+
+  @Modifying(flushAutomatically = true, clearAutomatically = true)
+  @Query(
+      "UPDATE Inventory i SET i.quantity = i.quantity - :qty, "
+          + "i.updatedAt = :now WHERE i.variant.variantId = :variantId AND (i.quantity - i.reservedQuantity) >= :qty")
+  int deductAvailableStockAtomic(
       @Param("variantId") Long variantId, @Param("qty") int qty, @Param("now") LocalDateTime now);
 
   @Query(

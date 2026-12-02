@@ -28,6 +28,7 @@ public class OrderCreatedEvent {
   BigDecimal totalAmount;
   Integer holdMinutes;
   @Builder.Default boolean syncCompleted = false;
+  @Builder.Default boolean buyNow = false;
   List<OrderItemDto> items;
 
   @Getter

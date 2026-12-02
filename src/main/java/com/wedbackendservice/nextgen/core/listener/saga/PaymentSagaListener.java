@@ -1,5 +1,6 @@
 package com.wedbackendservice.nextgen.core.listener.saga;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.event.saga.PaymentResultEvent;
@@ -36,9 +37,14 @@ public class PaymentSagaListener {
   @KafkaListener(topics = KafkaTopics.STOCK_RESERVED, groupId = "nextgen-payment-saga")
   @Transactional
   public void handleStockReserved(String payload) {
+    StockReservedEvent event;
     try {
-      StockReservedEvent event = objectMapper.readValue(payload, StockReservedEvent.class);
-      String consumerGroup = "nextgen-payment-saga";
+      event = objectMapper.readValue(payload, StockReservedEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[PaymentSaga] Lỗi parse JSON StockReserved: {}", e.getMessage(), e);
+      return;
+    }
+    String consumerGroup = "nextgen-payment-saga";
 
       if (inboxService.isAlreadyProcessed(event.getEventId(), consumerGroup)) {
         log.info("[PaymentSaga] Event {} already processed, skipping", event.getEventId());
@@ -184,9 +190,5 @@ public class PaymentSagaListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), consumerGroup, "StockReserved", event.getOrderCode());
-
-    } catch (Exception e) {
-      log.error("[PaymentSaga] Error processing StockReserved: {}", e.getMessage(), e);
-    }
   }
 }

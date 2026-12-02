@@ -45,7 +45,6 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentService {
 
   private static final DateTimeFormatter REF_TIME = DateTimeFormatter.ofPattern("yyyyMMddHHmmss");
-  private static final int PENDING_REUSE_MINUTES = 15;
   private static final String ORDER_PAID = "PAID";
 
   private final PaymentRepository paymentRepository;
@@ -129,8 +128,9 @@ public class PaymentService {
       throw new AppException(ErrorCode.INVALID_REQUEST, "Số tiền thanh toán không hợp lệ.");
     }
 
-    Payment payment = findReusablePending(order, method);
+    Payment payment = findReusablePending(order, method, expireMins, now);
     if (payment == null) {
+      cancelPendingPayments(order.getOrderId(), null);
       payment =
           Payment.builder()
               .order(order)
@@ -224,11 +224,13 @@ public class PaymentService {
           ErrorCode.INVALID_REQUEST, "Giao dịch đã được thanh toán thành công trước đó.");
     }
 
-    if ("CANCELLED".equalsIgnoreCase(order.getStatus())
-        || "EXPIRED".equalsIgnoreCase(payment.getStatus())) {
+    if (PaymentStatus.CANCELLED.name().equalsIgnoreCase(payment.getStatus())
+        || PaymentStatus.EXPIRED.name().equalsIgnoreCase(payment.getStatus())) {
       throw new AppException(
-          ErrorCode.INVALID_REQUEST, "Đơn hàng đã bị hủy hoặc hết hạn, không thể thanh toán.");
+          ErrorCode.INVALID_REQUEST, "Giao dịch đã bị hủy hoặc hết hạn, không thể thanh toán.");
     }
+
+    validateOrderCanSimulate(order);
 
     LocalDateTime now = LocalDateTime.now(clock != null ? clock : Clock.systemDefaultZone());
     int expireMins = Math.max(bankTransferConfig.getExpireMinutes(), 1);
@@ -243,6 +245,7 @@ public class PaymentService {
     payment.setStatus(PaymentStatus.SUCCESS.name());
     payment.setPaidAt(now);
     paymentRepository.save(payment);
+    cancelPendingPayments(order.getOrderId(), payment.getPaymentId());
 
     order.setPaymentStatus("PAID");
     orderStateService.transition(
@@ -331,38 +334,39 @@ public class PaymentService {
           ErrorCode.INVALID_REQUEST,
           "Giao dịch đã thanh toán thành công, không thể giả lập thất bại.");
     }
+    if (PaymentStatus.CANCELLED.name().equalsIgnoreCase(payment.getStatus())
+        || PaymentStatus.EXPIRED.name().equalsIgnoreCase(payment.getStatus())) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST, "Giao dịch đã bị hủy hoặc hết hạn, không thể giả lập.");
+    }
+    validateOrderCanSimulate(order);
 
     LocalDateTime now = LocalDateTime.now();
     payment.setStatus(PaymentStatus.FAILED.name());
     paymentRepository.save(payment);
+    cancelPendingPayments(order.getOrderId(), payment.getPaymentId());
 
     String failReason =
         reason != null && !reason.isBlank()
             ? reason.trim()
             : "Khách hàng hủy hoặc thanh toán không thành công";
 
-    boolean alreadyCancelledOrRefunded =
-        "CANCELLED".equalsIgnoreCase(order.getStatus())
-            || "REFUNDED".equalsIgnoreCase(order.getStatus());
-
-    if (!alreadyCancelledOrRefunded) {
-      // Giải phóng tồn kho đúng 1 lần
-      if (inventoryService != null) {
-        inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
-      }
-      releaseOrderVoucherIfPresent(order);
-
-      order.setPaymentStatus(PaymentStatus.FAILED.name());
-      order.setCancelReason("Thanh toán thất bại: " + failReason);
-      orderStateService.transition(
-          order,
-          OrderStatus.CANCELLED,
-          user,
-          "Thanh toán QR Demo thất bại. Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
-      order.setStatus(OrderStatus.CANCELLED.name());
-      order.setUpdatedAt(now);
-      orderRepository.save(order);
+    // Giải phóng tồn kho đúng 1 lần
+    if (inventoryService != null) {
+      inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
     }
+    releaseOrderVoucherIfPresent(order);
+
+    order.setPaymentStatus(PaymentStatus.FAILED.name());
+    order.setCancelReason("Thanh toán thất bại: " + failReason);
+    orderStateService.transition(
+        order,
+        OrderStatus.CANCELLED,
+        user,
+        "Thanh toán QR Demo thất bại. Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
+    order.setStatus(OrderStatus.CANCELLED.name());
+    order.setUpdatedAt(now);
+    orderRepository.save(order);
 
     Map<String, Object> failPayload = new java.util.HashMap<>();
     failPayload.put("paymentId", payment.getPaymentId());
@@ -405,7 +409,29 @@ public class PaymentService {
                     new AppException(
                         ErrorCode.INVALID_REQUEST, "Không tìm thấy giao dịch thanh toán."));
 
-    Order order = payment.getOrder();
+    Order order = null;
+    if (payment.getOrder() != null && payment.getOrder().getOrderId() != null) {
+      order =
+          orderRepository
+              .findByIdForUpdate(payment.getOrder().getOrderId())
+              .orElseThrow(() -> new AppException(ErrorCode.ORDER_NOT_FOUND));
+    }
+
+    if (PaymentStatus.CANCELLED.name().equalsIgnoreCase(payment.getStatus())
+        || PaymentStatus.EXPIRED.name().equalsIgnoreCase(payment.getStatus())
+        || PaymentStatus.SUCCESS.name().equalsIgnoreCase(payment.getStatus())) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Giao dịch đã hoàn tất, bị hủy hoặc hết hạn, không thể xử lý callback.");
+    }
+
+    if (order != null
+        && ("CANCELLED".equalsIgnoreCase(order.getStatus())
+            || "REFUNDED".equalsIgnoreCase(order.getStatus()))) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST, "Đơn hàng đã hủy hoặc hoàn tiền, không thể xử lý callback.");
+    }
+
     if (request.getAmount() != null
         && payment.getAmount() != null
         && request.getAmount().compareTo(payment.getAmount()) != 0) {
@@ -413,45 +439,42 @@ public class PaymentService {
     }
 
     boolean success = request.getSuccess() == null || request.getSuccess();
-    if (!PaymentStatus.SUCCESS.name().equalsIgnoreCase(payment.getStatus())) {
-      payment.setStatus(success ? PaymentStatus.SUCCESS.name() : PaymentStatus.FAILED.name());
-      if (success) {
-        payment.setPaidAt(LocalDateTime.now());
-      }
-      paymentRepository.save(payment);
+    payment.setStatus(success ? PaymentStatus.SUCCESS.name() : PaymentStatus.FAILED.name());
+    if (success) {
+      payment.setPaidAt(LocalDateTime.now());
+    }
+    paymentRepository.save(payment);
 
-      if (order != null) {
-        order.setPaymentStatus(success ? ORDER_PAID : PaymentStatus.FAILED.name());
-        if (success && OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())) {
-          orderStateService.transition(
-              order,
-              OrderStatus.WAITING_CONFIRMATION,
-              null,
-              "Thanh toán chuyển khoản thành công qua callback ("
-                  + payment.getTransactionRef()
-                  + ")");
-          order.setStatus(OrderStatus.WAITING_CONFIRMATION.name());
-        } else if (!success
-            && !"CANCELLED".equalsIgnoreCase(order.getStatus())
-            && !"REFUNDED".equalsIgnoreCase(order.getStatus())) {
-          String failReason = "Thanh toán không thành công qua callback";
-          if (inventoryService != null) {
-            inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
-          }
-          releaseOrderVoucherIfPresent(order);
-          order.setCancelReason("Thanh toán thất bại: " + failReason);
-          orderStateService.transition(
-              order,
-              OrderStatus.CANCELLED,
-              null,
-              "Thanh toán chuyển khoản thất bại qua callback ("
-                  + payment.getTransactionRef()
-                  + "). Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
-          order.setStatus(OrderStatus.CANCELLED.name());
-          order.setUpdatedAt(LocalDateTime.now());
+    if (order != null) {
+      cancelPendingPayments(order.getOrderId(), payment.getPaymentId());
+      order.setPaymentStatus(success ? ORDER_PAID : PaymentStatus.FAILED.name());
+      if (success && OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(order.getStatus())) {
+        orderStateService.transition(
+            order,
+            OrderStatus.WAITING_CONFIRMATION,
+            null,
+            "Thanh toán chuyển khoản thành công qua callback ("
+                + payment.getTransactionRef()
+                + ")");
+        order.setStatus(OrderStatus.WAITING_CONFIRMATION.name());
+      } else if (!success) {
+        String failReason = "Thanh toán không thành công qua callback";
+        if (inventoryService != null) {
+          inventoryService.releaseStockForOrder(order.getOrderId(), failReason);
         }
-        orderRepository.save(order);
+        releaseOrderVoucherIfPresent(order);
+        order.setCancelReason("Thanh toán thất bại: " + failReason);
+        orderStateService.transition(
+            order,
+            OrderStatus.CANCELLED,
+            null,
+            "Thanh toán chuyển khoản thất bại qua callback ("
+                + payment.getTransactionRef()
+                + "). Hệ thống đã tự động hủy đơn và giải phóng tồn kho.");
+        order.setStatus(OrderStatus.CANCELLED.name());
+        order.setUpdatedAt(LocalDateTime.now());
       }
+      orderRepository.save(order);
     }
 
     return SimulateCallbackResponse.builder()
@@ -476,7 +499,53 @@ public class PaymentService {
     voucherRepository.decrementUsedCountAtomic(order.getVoucher().getVoucherId());
   }
 
-  private Payment findReusablePending(Order order, PaymentMethod method) {
+  private void validateOrderCanSimulate(Order order) {
+    String status = order.getStatus();
+    if (OrderStatus.CANCELLED.name().equalsIgnoreCase(status)
+        || PaymentStatus.REFUNDED.name().equalsIgnoreCase(status)) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Đơn hàng đã bị hủy hoặc hết hạn thanh toán.");
+    }
+    if (!OrderStatus.PENDING_PAYMENT.name().equalsIgnoreCase(status)
+        && !OrderStatus.PENDING.name().equalsIgnoreCase(status)) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Đơn hàng không ở trạng thái chờ thanh toán, không thể giả lập.");
+    }
+    String payStatus = order.getPaymentStatus();
+    if (ORDER_PAID.equalsIgnoreCase(payStatus)
+        || PaymentStatus.SUCCESS.name().equalsIgnoreCase(payStatus)
+        || PaymentStatus.REFUNDED.name().equalsIgnoreCase(payStatus)
+        || PaymentStatus.PARTIALLY_REFUNDED.name().equalsIgnoreCase(payStatus)
+        || PaymentStatus.CANCELLED.name().equalsIgnoreCase(payStatus)) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST,
+          "Đơn hàng đã thanh toán hoặc đã kết thúc, không thể giả lập.");
+    }
+  }
+
+  private void cancelPendingPayments(Long orderId, Long excludePaymentId) {
+    if (orderId == null) {
+      return;
+    }
+    java.util.List<Payment> payments = paymentRepository.findByOrder_OrderId(orderId);
+    if (payments == null || payments.isEmpty()) {
+      return;
+    }
+    for (Payment p : payments) {
+      if (excludePaymentId != null && excludePaymentId.equals(p.getPaymentId())) {
+        continue;
+      }
+      if (PaymentStatus.PENDING.name().equalsIgnoreCase(p.getStatus())) {
+        p.setStatus(PaymentStatus.CANCELLED.name());
+        paymentRepository.save(p);
+      }
+    }
+  }
+
+  private Payment findReusablePending(
+      Order order, PaymentMethod method, int expireMinutes, LocalDateTime now) {
     return paymentRepository
         .findFirstByOrder_OrderIdOrderByCreatedAtDesc(order.getOrderId())
         .filter(p -> PaymentStatus.PENDING.name().equalsIgnoreCase(p.getStatus()))
@@ -484,8 +553,7 @@ public class PaymentService {
         .filter(
             p ->
                 p.getCreatedAt() == null
-                    || p.getCreatedAt()
-                        .isAfter(LocalDateTime.now().minusMinutes(PENDING_REUSE_MINUTES)))
+                    || p.getCreatedAt().isAfter(now.minusMinutes(expireMinutes)))
         .orElse(null);
   }
 

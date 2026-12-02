@@ -126,4 +126,27 @@ class AdminReportsServiceTest {
     assertThat(cutoffCaptor.getValue()).isEqualTo(now.minusDays(6).toLocalDate().atStartOfDay());
     verify(orderItemRepository).aggregateCompletedRevenueByBrandAfter(cutoffCaptor.getValue());
   }
+
+  @Test
+  void getSlowMoving_usesRealDaysInStockWithoutFakeOverride() {
+    Product phone = Product.builder().productId(10L).productName("iPhone 16").build();
+    ProductVariant variant =
+        ProductVariant.builder()
+            .variantId(101L)
+            .sku("IP16-128")
+            .product(phone)
+            .price(BigDecimal.valueOf(20_000_000L))
+            .createdAt(LocalDateTime.now().minusDays(5))
+            .build();
+    Inventory inv =
+        Inventory.builder().inventoryId(1L).variant(variant).quantity(20).reservedQuantity(0).build();
+
+    when(orderItemRepository.sumSoldUnitsByVariantForValidOrders()).thenReturn(List.of());
+    when(inventoryRepository.findWithStockPositive()).thenReturn(List.of(inv));
+
+    var report = adminReportsService.getSlowMoving(30, 2, null, "ALL", "CAPITAL", null);
+
+    assertThat(report.getItems()).hasSize(1);
+    assertThat(report.getItems().get(0).getDaysInStock()).isBetween(4, 6);
+  }
 }

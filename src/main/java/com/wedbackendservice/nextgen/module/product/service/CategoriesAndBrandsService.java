@@ -62,7 +62,7 @@ public class CategoriesAndBrandsService {
       CategoryResponse resp = categoryMapper.tocategoryResponse(cat);
       resp.setProductCount(count);
       resp.setChildren(new ArrayList<>());
-      resp.setEffectiveVariantSchema(resolveEffectiveVariantSchema(cat));
+      resp.setEffectiveVariantSchema(ProductVariantHelper.resolveEffectiveVariantSchema(cat));
 
       if (cat.getParent() == null) {
         rootResponses.add(resp);
@@ -111,7 +111,7 @@ public class CategoriesAndBrandsService {
     int productCount = (int) productRepository.countByCategory_CategoryId(id);
     CategoryResponse resp = categoryMapper.tocategoryResponse(cat);
     resp.setProductCount(productCount);
-    resp.setEffectiveVariantSchema(resolveEffectiveVariantSchema(cat));
+    resp.setEffectiveVariantSchema(ProductVariantHelper.resolveEffectiveVariantSchema(cat));
     return resp;
   }
 
@@ -174,7 +174,7 @@ public class CategoriesAndBrandsService {
         saved.getCategoryName());
     CategoryResponse resp = categoryMapper.tocategoryResponse(saved);
     resp.setProductCount(0);
-    resp.setEffectiveVariantSchema(resolveEffectiveVariantSchema(saved));
+    resp.setEffectiveVariantSchema(ProductVariantHelper.resolveEffectiveVariantSchema(saved));
     return resp;
   }
 
@@ -254,22 +254,8 @@ public class CategoriesAndBrandsService {
     int productCount = (int) productRepository.countByCategory_CategoryId(id);
     CategoryResponse resp = categoryMapper.tocategoryResponse(updated);
     resp.setProductCount(productCount);
-    resp.setEffectiveVariantSchema(resolveEffectiveVariantSchema(updated));
+    resp.setEffectiveVariantSchema(ProductVariantHelper.resolveEffectiveVariantSchema(updated));
     return resp;
-  }
-
-  public List<VariantSchemaField> resolveEffectiveVariantSchema(Category category) {
-    if (category == null) return null;
-    Category current = category;
-    int depth = 0;
-    while (current != null && depth < 10) {
-      if (current.getVariantSchema() != null && !current.getVariantSchema().isEmpty()) {
-        return current.getVariantSchema();
-      }
-      current = current.getParent();
-      depth++;
-    }
-    return null;
   }
 
   @Transactional(readOnly = true)
@@ -278,7 +264,7 @@ public class CategoriesAndBrandsService {
         categoryRepository
             .findById(id)
             .orElseThrow(() -> new AppException(ErrorCode.CATEGORY_NOT_FOUND));
-    return resolveEffectiveVariantSchema(cat);
+    return ProductVariantHelper.resolveEffectiveVariantSchema(cat);
   }
 
   /** API 3.5: Xóa danh mục (ADMIN) */

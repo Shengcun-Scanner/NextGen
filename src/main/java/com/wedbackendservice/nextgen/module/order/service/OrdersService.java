@@ -13,6 +13,7 @@ import com.wedbackendservice.nextgen.module.order.dto.portal.request.ResolveRefu
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.AdminOrderListResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.ConfirmOrderResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.PackExportOrderResponse;
+import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -57,6 +58,18 @@ public class OrdersService {
   public AdminOrderListResponse getAdminOrders(
       int page, int size, String status, String paymentStatus) {
     return ordersQueryService.getAdminOrders(page, size, status, paymentStatus);
+  }
+
+  public AdminOrderListResponse getAdminOrders(
+      int page,
+      int size,
+      String status,
+      String paymentStatus,
+      String search,
+      LocalDate fromDate,
+      LocalDate toDate) {
+    return ordersQueryService.getAdminOrders(
+        page, size, status, paymentStatus, search, fromDate, toDate);
   }
 
   /** API 8.6: [POST] /api/v1/admin/orders/{id}/confirm — Xác nhận đơn MB02 & Tự động tạo Vận đơn */

@@ -9,10 +9,13 @@ import com.wedbackendservice.nextgen.module.notification.dto.client.request.Supp
 import com.wedbackendservice.nextgen.module.notification.dto.client.response.SupportTicketResponse;
 import com.wedbackendservice.nextgen.module.notification.dto.portal.request.SupportTicketResolveRequest;
 import com.wedbackendservice.nextgen.module.notification.dto.portal.response.AdminSupportTicketListResponse;
+import com.wedbackendservice.nextgen.module.notification.entity.Notification;
 import com.wedbackendservice.nextgen.module.notification.entity.SupportTicket;
 import com.wedbackendservice.nextgen.module.notification.enums.TicketPriority;
 import com.wedbackendservice.nextgen.module.notification.enums.TicketStatus;
 import com.wedbackendservice.nextgen.module.notification.mapper.SupportTicketMapper;
+import com.wedbackendservice.nextgen.module.notification.repository.AuditLogRepository;
+import com.wedbackendservice.nextgen.module.notification.repository.NotificationRepository;
 import com.wedbackendservice.nextgen.module.notification.repository.SupportTicketRepository;
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import jakarta.persistence.criteria.Join;
@@ -22,6 +25,7 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -45,6 +49,12 @@ public class SupportTicketsService {
 
   @Autowired(required = false)
   private PortalEventPublisher portalEventPublisher;
+
+  @Autowired(required = false)
+  private NotificationRepository notificationRepository;
+
+  @Autowired(required = false)
+  private AuditLogRepository auditLogRepository;
 
   /** API 12.4: gửi phiếu hỗ trợ. */
   @Transactional
@@ -126,6 +136,7 @@ public class SupportTicketsService {
             .findById(ticketId)
             .orElseThrow(() -> new AppException(ErrorCode.ERR_TICKET_NOT_FOUND));
 
+    String oldStatus = ticket.getStatus();
     if (request.getStatus() != null) {
       ticket.setStatus(request.getStatus().name());
       if (request.getStatus().isFinal()) {
@@ -136,8 +147,26 @@ public class SupportTicketsService {
     if (request.getResolutionNote() != null && !request.getResolutionNote().isBlank()) {
       ticket.setResolutionNote(request.getResolutionNote().trim());
     }
+    SupportTicket saved = supportTicketRepository.save(ticket);
+    if (saved.getUser() != null && notificationRepository != null) {
+      String note =
+          saved.getResolutionNote() != null && !saved.getResolutionNote().isBlank()
+              ? " — Ghi chú: " + saved.getResolutionNote()
+              : "";
+      notificationRepository.save(
+          Notification.builder()
+              .user(saved.getUser())
+              .title("Cập nhật phiếu hỗ trợ #" + saved.getTicketId())
+              .content("Phiếu hỗ trợ của bạn đã chuyển sang trạng thái " + saved.getStatus() + note)
+              .isRead(false)
+              .build());
+    }
+    if (auditLogRepository != null) {
+      auditLogRepository.log(
+          staff, "UPDATE_SUPPORT_TICKET", "SupportTicket", saved.getTicketId(), oldStatus, saved.getStatus());
+    }
     log.info("Staff {} updated ticket {}", staff.getUserId(), ticketId);
-    return supportTicketMapper.toResponse(supportTicketRepository.save(ticket));
+    return supportTicketMapper.toResponse(saved);
   }
 
   private Specification<SupportTicket> buildSpecification(
@@ -148,7 +177,18 @@ public class SupportTicketsService {
     return (root, query, cb) -> {
       List<Predicate> predicates = new ArrayList<>();
       if (status != null && !status.isBlank()) {
-        predicates.add(cb.equal(cb.upper(root.get("status")), status.trim().toUpperCase()));
+        String normalizedStatus = status.trim().toUpperCase(Locale.ROOT);
+        if ("WAITING".equals(normalizedStatus)) {
+          predicates.add(
+              cb.upper(root.get("status"))
+                  .in(TicketStatus.OPEN.name(), TicketStatus.IN_PROGRESS.name()));
+        } else if ("REJECTED".equals(normalizedStatus)) {
+          predicates.add(
+              cb.upper(root.get("status"))
+                  .in(TicketStatus.CLOSED.name(), TicketStatus.REJECTED.name()));
+        } else {
+          predicates.add(cb.equal(cb.upper(root.get("status")), normalizedStatus));
+        }
       }
       if (priority != null && !priority.isBlank()) {
         predicates.add(cb.equal(cb.upper(root.get("priority")), priority.trim().toUpperCase()));
@@ -185,8 +225,12 @@ public class SupportTicketsService {
     if (status == null || status.isBlank()) {
       return;
     }
+    String normalized = status.trim().toUpperCase(Locale.ROOT);
+    if ("WAITING".equals(normalized) || "REJECTED".equals(normalized)) {
+      return;
+    }
     try {
-      TicketStatus.valueOf(status.trim().toUpperCase());
+      TicketStatus.valueOf(normalized);
     } catch (IllegalArgumentException ex) {
       throw new AppException(ErrorCode.ERR_TICKET_INVALID_STATUS);
     }

@@ -212,13 +212,12 @@ public class InventoriesService {
             .findByVariant_VariantId(varId)
             .orElseGet(
                 () ->
-                    inventoryRepository.save(
-                        Inventory.builder()
-                            .variant(variant)
-                            .quantity(0)
-                            .reservedQuantity(0)
-                            .minThreshold(5)
-                            .build()));
+                    Inventory.builder()
+                        .variant(variant)
+                        .quantity(0)
+                        .reservedQuantity(0)
+                        .minThreshold(5)
+                        .build());
 
     Product product = variant.getProduct();
     int onHand = inventory.getOnHandQty();
@@ -326,7 +325,7 @@ public class InventoriesService {
 
     Inventory inventory =
         inventoryRepository
-            .findByVariant_VariantId(variant.getVariantId())
+            .findWithLockByVariantId(variant.getVariantId())
             .orElseGet(
                 () ->
                     inventoryRepository.save(
@@ -353,9 +352,7 @@ public class InventoriesService {
     int quantityChange = qtyActual - qtyBefore;
     LocalDateTime now = LocalDateTime.now();
 
-    inventory.setQuantity(qtyActual);
-    inventory.setUpdatedAt(now);
-    inventory = inventoryRepository.save(inventory);
+    inventoryRepository.setQuantityAtomic(variant.getVariantId(), qtyActual, now);
 
     // Sinh mã phiếu kiểm kê MB05-YYYYMMDD-XXXX
     String datePart = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));

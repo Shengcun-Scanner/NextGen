@@ -18,6 +18,7 @@ import com.wedbackendservice.nextgen.module.user.enums.Role;
 import com.wedbackendservice.nextgen.module.voucher.dto.client.response.ActivePromotionResponse;
 import com.wedbackendservice.nextgen.module.voucher.dto.portal.request.CreatePromotionRequest;
 import com.wedbackendservice.nextgen.module.voucher.dto.portal.request.PromotionVariantItemRequest;
+import com.wedbackendservice.nextgen.module.voucher.dto.portal.request.UpdatePromotionStatusRequest;
 import com.wedbackendservice.nextgen.module.voucher.dto.portal.response.CreatePromotionResponse;
 import com.wedbackendservice.nextgen.module.voucher.entity.Promotion;
 import com.wedbackendservice.nextgen.module.voucher.entity.PromotionVariant;
@@ -137,7 +138,7 @@ class PromotionsServiceTest {
   }
 
   @Test
-  void createPromotion_usesCompareAtPriceAsListPriceBaseline_whenSet() {
+  void createPromotion_requiresPromoPriceStrictlyLowerThanCurrentSellingPrice() {
     ProductVariant discountedVariant =
         ProductVariant.builder()
             .variantId(101L)
@@ -162,7 +163,7 @@ class PromotionsServiceTest {
 
     CreatePromotionRequest validReq =
         CreatePromotionRequest.builder()
-            .name("Flash Sale CompareAt")
+            .name("Flash Sale Valid")
             .startAt(LocalDateTime.now().plusDays(1).toString())
             .endAt(LocalDateTime.now().plusDays(2).toString())
             .status("UPCOMING")
@@ -170,30 +171,36 @@ class PromotionsServiceTest {
                 List.of(
                     PromotionVariantItemRequest.builder()
                         .variantId(101L)
-                        .promoPrice(BigDecimal.valueOf(27_000_000))
+                        .promoPrice(BigDecimal.valueOf(25_000_000))
                         .build()))
             .build();
 
     CreatePromotionResponse res = promotionsService.createPromotion(validReq);
     assertThat(res.getPromotionId()).isEqualTo(11L);
 
-    CreatePromotionRequest invalidReq =
-        CreatePromotionRequest.builder()
-            .name("Flash Sale Invalid")
-            .startAt(LocalDateTime.now().plusDays(1).toString())
-            .endAt(LocalDateTime.now().plusDays(2).toString())
-            .status("UPCOMING")
-            .variants(
-                List.of(
-                    PromotionVariantItemRequest.builder()
-                        .variantId(101L)
-                        .promoPrice(BigDecimal.valueOf(30_000_000))
-                        .build()))
-            .build();
+    for (BigDecimal badPrice :
+        List.of(
+            BigDecimal.valueOf(27_000_000),
+            BigDecimal.valueOf(26_000_000),
+            BigDecimal.ZERO)) {
+      CreatePromotionRequest invalidReq =
+          CreatePromotionRequest.builder()
+              .name("Flash Sale Invalid")
+              .startAt(LocalDateTime.now().plusDays(1).toString())
+              .endAt(LocalDateTime.now().plusDays(2).toString())
+              .status("UPCOMING")
+              .variants(
+                  List.of(
+                      PromotionVariantItemRequest.builder()
+                          .variantId(101L)
+                          .promoPrice(badPrice)
+                          .build()))
+              .build();
 
-    assertThatThrownBy(() -> promotionsService.createPromotion(invalidReq))
-        .isInstanceOf(AppException.class)
-        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ERR_PROMO_PRICE_INVALID);
+      assertThatThrownBy(() -> promotionsService.createPromotion(invalidReq))
+          .isInstanceOf(AppException.class)
+          .hasFieldOrPropertyWithValue("errorCode", ErrorCode.ERR_PROMO_PRICE_INVALID);
+    }
   }
 
   @Test
@@ -383,5 +390,40 @@ class PromotionsServiceTest {
 
     specCaptor.getValue().toPredicate(root, query, cb);
     verify(cb).lessThan(eq(endDatePath), any(LocalDateTime.class));
+  }
+
+  @Test
+  void updatePromotionStatus_restoresPausedToUpcomingAndSyncsStartDateWhenActivatingUpcoming() {
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(adminUser);
+
+    Promotion pausedUpcoming =
+        Promotion.builder()
+            .promotionId(30L)
+            .promotionName("Future Flash Sale")
+            .status("PAUSED")
+            .isActive(false)
+            .startDate(LocalDateTime.now().plusDays(1))
+            .endDate(LocalDateTime.now().plusDays(3))
+            .build();
+    PromotionVariant pv = PromotionVariant.builder().promotion(pausedUpcoming).variant(variant).build();
+
+    when(promotionRepository.findById(30L)).thenReturn(java.util.Optional.of(pausedUpcoming));
+    when(promotionVariantRepository.findByPromotion_PromotionId(30L)).thenReturn(List.of(pv));
+    when(promotionVariantRepository.findConflictingPromotionVariants(
+            any(), any(), eq(30L), any(), any(), any()))
+        .thenReturn(List.of());
+
+    var restored =
+        promotionsService.updatePromotionStatus(
+            30L, UpdatePromotionStatusRequest.builder().status("UPCOMING").build());
+    assertThat(restored.getStatus()).isEqualTo("UPCOMING");
+    assertThat(pausedUpcoming.getIsActive()).isTrue();
+
+    var activated =
+        promotionsService.updatePromotionStatus(
+            30L, UpdatePromotionStatusRequest.builder().status("ACTIVE").build());
+    assertThat(activated.getStatus()).isEqualTo("ACTIVE");
+    assertThat(pausedUpcoming.getIsActive()).isTrue();
+    assertThat(pausedUpcoming.getStartDate()).isBeforeOrEqualTo(LocalDateTime.now());
   }
 }

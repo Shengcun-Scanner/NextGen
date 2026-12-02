@@ -20,6 +20,7 @@ import com.wedbackendservice.nextgen.module.notification.repository.AuditLogRepo
 import com.wedbackendservice.nextgen.module.notification.repository.NotificationRepository;
 import com.wedbackendservice.nextgen.module.order.dto.client.request.BankInfoRequest;
 import com.wedbackendservice.nextgen.module.order.dto.client.request.CreateReturnRequest;
+import com.wedbackendservice.nextgen.module.order.dto.client.request.ReturnItemRequest;
 import com.wedbackendservice.nextgen.module.order.dto.client.response.CreateReturnResponse;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.InspectReturnRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.RestockItemRequest;
@@ -50,6 +51,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.Spy;
@@ -130,6 +132,7 @@ class ReturnsServiceTest {
             .finalAmount(BigDecimal.valueOf(29990000))
             .completedAt(LocalDateTime.now().minusDays(5))
             .build();
+    lenient().when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
   }
 
   @Test
@@ -288,6 +291,19 @@ class ReturnsServiceTest {
   void createReturn_SecondItem_Success() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
     when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
+    ProductVariant v102 = ProductVariant.builder().variantId(102L).sku("IP15PM-256-TI").build();
+    when(orderItemRepository.findByOrderId(210L))
+        .thenReturn(
+            List.of(
+                OrderItem.builder()
+                    .orderItemId(2L)
+                    .order(testOrder)
+                    .variant(v102)
+                    .productNameSnapshot("iPhone 15 Pro Max")
+                    .skuSnapshot("IP15PM-256-TI")
+                    .price(BigDecimal.valueOf(28990000))
+                    .quantity(1)
+                    .build()));
 
     ReturnRequest firstItemReturn =
         ReturnRequest.builder()
@@ -347,6 +363,19 @@ class ReturnsServiceTest {
   void createReturn_AfterRejected_Success() {
     when(securityHelper.getCurrentUser()).thenReturn(testUser);
     when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
+    ProductVariant v102 = ProductVariant.builder().variantId(102L).sku("IP15PM-256-TI").build();
+    when(orderItemRepository.findByOrderId(210L))
+        .thenReturn(
+            List.of(
+                OrderItem.builder()
+                    .orderItemId(2L)
+                    .order(testOrder)
+                    .variant(v102)
+                    .productNameSnapshot("iPhone 15 Pro Max")
+                    .skuSnapshot("IP15PM-256-TI")
+                    .price(BigDecimal.valueOf(28990000))
+                    .quantity(1)
+                    .build()));
 
     ReturnRequest rejectedReturn =
         ReturnRequest.builder()
@@ -756,6 +785,7 @@ class ReturnsServiceTest {
     ProductVariant variant1 = ProductVariant.builder().variantId(101L).sku("SKU-1").build();
     ProductVariant variant2 = ProductVariant.builder().variantId(102L).sku("SKU-2").build();
 
+    when(orderRepository.findByIdForUpdate(300L)).thenReturn(Optional.of(order30M));
     when(orderItemRepository.findByOrderId(300L))
         .thenReturn(
             List.of(
@@ -912,5 +942,128 @@ class ReturnsServiceTest {
     verify(tokenRedisService).deleteUploadSession("up-2");
     verify(tokenRedisService).removePendingUpload("up-1");
     verify(tokenRedisService).removePendingUpload("up-2");
+  }
+
+  @Test
+  @DisplayName("Bug #9: validateApproval trừ số lượng đã restock của phiếu APPROVED trước đó")
+  void inspectReturn_PartialRma_SubtractsPreviouslyRestockedQuantity() {
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staffUser);
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
+
+    ReturnRequest prevApproved =
+        ReturnRequest.builder()
+            .returnId(10L)
+            .order(testOrder)
+            .status("APPROVED")
+            .refundAmount(BigDecimal.valueOf(10000000))
+            .restockedItems("[{\"variantId\":1001,\"quantity\":1}]")
+            .build();
+    ReturnRequest currentPending =
+        ReturnRequest.builder()
+            .returnId(11L)
+            .order(testOrder)
+            .requestedBy(testUser)
+            .status("PENDING")
+            .build();
+
+    when(returnRequestRepository.findByIdForUpdate(11L)).thenReturn(Optional.of(currentPending));
+    when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(210L)))
+        .thenReturn(List.of(prevApproved, currentPending));
+
+    ProductVariant v = ProductVariant.builder().variantId(1001L).sku("SKU-1001").build();
+    OrderItem oi =
+        OrderItem.builder()
+            .orderItemId(1L)
+            .order(testOrder)
+            .variant(v)
+            .quantity(2)
+            .price(BigDecimal.valueOf(10000000))
+            .build();
+    when(orderItemRepository.findByOrderId(210L)).thenReturn(List.of(oi));
+
+    InspectReturnRequest request =
+        InspectReturnRequest.builder()
+            .status("APPROVED")
+            .refundAmount(BigDecimal.valueOf(10000000))
+            .restockItems(List.of(RestockItemRequest.builder().variantId(1001L).quantity(2).build()))
+            .build();
+
+    assertThatThrownBy(() -> returnsService.inspectReturn(11L, request))
+        .isInstanceOf(AppException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  @DisplayName("Bug #23: createReturn đối chiếu OrderItem từ DB, từ chối variant ngoài đơn hoặc vượt số lượng")
+  void createReturn_WithItems_SanitizesFromDbAndRejectsInvalidItems() {
+    when(securityHelper.getCurrentUser()).thenReturn(testUser);
+    when(orderRepository.findByIdForUpdate(210L)).thenReturn(Optional.of(testOrder));
+
+    ProductVariant v = ProductVariant.builder().variantId(1001L).sku("SKU-REAL").build();
+    OrderItem dbItem =
+        OrderItem.builder()
+            .orderItemId(1L)
+            .order(testOrder)
+            .variant(v)
+            .productNameSnapshot("iPhone 15 Real")
+            .skuSnapshot("SKU-REAL")
+            .price(BigDecimal.valueOf(20000000))
+            .quantity(1)
+            .build();
+    when(orderItemRepository.findByOrderId(210L)).thenReturn(List.of(dbItem));
+
+    CreateReturnRequest badVariantReq =
+        CreateReturnRequest.builder()
+            .orderId(210L)
+            .reason("Lỗi sản phẩm")
+            .items(
+                List.of(
+                    ReturnItemRequest.builder()
+                        .variantId(9999L)
+                        .quantity(1)
+                        .unitPrice(BigDecimal.valueOf(99999999))
+                        .build()))
+            .build();
+
+    assertThatThrownBy(() -> returnsService.createReturn(badVariantReq))
+        .isInstanceOf(AppException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.INVALID_REQUEST);
+
+    when(returnRequestRepository.findByOrder_OrderIdInOrderByCreatedAtDesc(List.of(210L)))
+        .thenReturn(List.of());
+    when(returnRequestRepository.save(any(ReturnRequest.class)))
+        .thenAnswer(
+            inv -> {
+              ReturnRequest r = inv.getArgument(0);
+              r.setReturnId(91L);
+              return r;
+            });
+
+    CreateReturnRequest tamperedReq =
+        CreateReturnRequest.builder()
+            .orderId(210L)
+            .reason("Lỗi sản phẩm")
+            .items(
+                List.of(
+                    ReturnItemRequest.builder()
+                        .variantId(1001L)
+                        .productName("Fake Name")
+                        .sku("FAKE-SKU")
+                        .quantity(1)
+                        .unitPrice(BigDecimal.valueOf(99999999))
+                        .build()))
+            .build();
+
+    CreateReturnResponse response = returnsService.createReturn(tamperedReq);
+    assertThat(response.getReturnId()).isEqualTo(91L);
+
+    ArgumentCaptor<ReturnRequest> captor = ArgumentCaptor.forClass(ReturnRequest.class);
+    verify(returnRequestRepository).save(captor.capture());
+    assertThat(captor.getValue().getRequestedItems()).contains("iPhone 15 Real");
+    assertThat(captor.getValue().getRequestedItems()).contains("SKU-REAL");
+    assertThat(captor.getValue().getRequestedItems()).contains("20000000");
+    assertThat(captor.getValue().getRequestedItems()).doesNotContain("Fake Name");
   }
 }

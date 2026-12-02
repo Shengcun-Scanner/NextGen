@@ -259,6 +259,7 @@ public class OrderCreationService {
             .totalAmount(totalAmount)
             .holdMinutes(holdMinutes)
             .syncCompleted(!asyncFallback)
+            .buyNow(request.isBuyNow())
             .items(eventItems)
             .build();
 

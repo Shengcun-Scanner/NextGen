@@ -20,14 +20,14 @@ public enum OrderStatus {
     return switch (this) {
       case PENDING_PAYMENT -> next == WAITING_CONFIRMATION || next == CANCELLED;
       case WAITING_CONFIRMATION -> next == CONFIRMED || next == CANCELLED;
-      case CONFIRMED -> next == PREPARING || next == SHIPPING || next == CANCELLED;
+      case CONFIRMED -> next == PREPARING || next == PICKED_UP || next == SHIPPING || next == CANCELLED;
       case PREPARING -> next == PICKED_UP || next == SHIPPING || next == CANCELLED;
       case SHIPPING ->
           next == PICKED_UP || next == DELIVERED || next == COMPLETED || next == RETURNING;
       case PICKED_UP ->
           next == SHIPPING || next == DELIVERED || next == COMPLETED || next == RETURNING;
       case DELIVERED -> next == COMPLETED || next == RETURNING;
-      case RETURNING -> next == CANCELLED;
+      case RETURNING -> next == SHIPPING || next == CANCELLED;
       case PENDING -> next == PENDING_PAYMENT || next == WAITING_CONFIRMATION || next == CANCELLED;
       case COMPLETED, CANCELLED -> false;
     };

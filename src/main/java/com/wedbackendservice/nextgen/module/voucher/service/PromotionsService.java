@@ -326,14 +326,17 @@ public class PromotionsService {
             "Không tìm thấy biến thể sản phẩm ID " + item.getVariantId() + "!");
       }
 
-      BigDecimal listPrice = resolveListPrice(pv);
-      if (item.getPromoPrice().compareTo(listPrice) >= 0) {
+      BigDecimal currentSellingPrice = pv.getPrice();
+      if (item.getPromoPrice() == null
+          || item.getPromoPrice().compareTo(BigDecimal.ZERO) <= 0
+          || currentSellingPrice == null
+          || item.getPromoPrice().compareTo(currentSellingPrice) >= 0) {
         throw new AppException(
             ErrorCode.ERR_PROMO_PRICE_INVALID,
             String.format(
-                "Giá khuyến mãi (%sđ) không được lớn hơn hoặc bằng giá niêm yết (%sđ) của biến thể ID %d!",
-                item.getPromoPrice().toPlainString(),
-                listPrice.toPlainString(),
+                "Giá khuyến mãi (%sđ) phải lớn hơn 0 và nhỏ hơn giá đang bán hiện hành (%sđ) của biến thể ID %d!",
+                item.getPromoPrice() != null ? item.getPromoPrice().toPlainString() : "null",
+                currentSellingPrice != null ? currentSellingPrice.toPlainString() : "0",
                 pv.getVariantId()));
       }
 
@@ -422,12 +425,29 @@ public class PromotionsService {
 
     String oldStatus = promotion.getStatus();
     String newStatus = request.getStatus().trim().toUpperCase();
+    PromotionStatus targetStatus;
+    try {
+      targetStatus = PromotionStatus.valueOf(newStatus);
+    } catch (IllegalArgumentException e) {
+      throw new AppException(
+          ErrorCode.INVALID_REQUEST, "Trạng thái chiến dịch không hợp lệ: " + newStatus);
+    }
 
-    promotion.setStatus(newStatus);
-    if (PromotionStatus.PAUSED.name().equalsIgnoreCase(newStatus)
-        || PromotionStatus.ENDED.name().equalsIgnoreCase(newStatus)) {
+    LocalDateTime now = LocalDateTime.now();
+    if (targetStatus == PromotionStatus.PAUSED || targetStatus == PromotionStatus.ENDED) {
+      promotion.setStatus(targetStatus.name());
       promotion.setIsActive(false);
-    } else if (PromotionStatus.ACTIVE.name().equalsIgnoreCase(newStatus)) {
+    } else {
+      if (promotion.getEndDate() != null && !promotion.getEndDate().isAfter(now)) {
+        throw new AppException(
+            ErrorCode.INVALID_REQUEST,
+            "Không thể kích hoạt chiến dịch đã qua thời gian kết thúc!");
+      }
+      if (targetStatus == PromotionStatus.ACTIVE
+          && promotion.getStartDate() != null
+          && promotion.getStartDate().isAfter(now)) {
+        promotion.setStartDate(now);
+      }
       List<ProductVariant> promoVariants =
           promotionVariantRepository.findByPromotion_PromotionId(id).stream()
               .map(PromotionVariant::getVariant)
@@ -438,8 +458,10 @@ public class PromotionsService {
             promoVariants, promotion.getStartDate(), promotion.getEndDate(), id);
       }
       promotion.setIsActive(true);
+      promotion.setStatus(targetStatus.name());
+      promotion.setStatus(promotion.resolveStatus(now));
     }
-    promotion.setUpdatedAt(LocalDateTime.now());
+    promotion.setUpdatedAt(now);
     promotionRepository.save(promotion);
 
     // Ghi Audit Log (D18)
@@ -449,7 +471,7 @@ public class PromotionsService {
         "Promotions",
         promotion.getPromotionId(),
         oldStatus,
-        newStatus
+        promotion.getStatus()
             + (StringUtils.hasText(request.getReason()) ? " | Lý do: " + request.getReason() : ""));
 
     return UpdatePromotionStatusResponse.builder()

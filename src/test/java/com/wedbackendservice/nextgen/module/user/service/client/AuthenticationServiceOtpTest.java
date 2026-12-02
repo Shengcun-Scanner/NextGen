@@ -737,6 +737,24 @@ class AuthenticationServiceOtpTest {
         .isInstanceOf(JwtException.class);
   }
 
+  @Test
+  void failedLoginAttempts_normalizeCaseInTokenRedisService() {
+    Map<String, String> redisStore = new ConcurrentHashMap<>();
+    TokenRedisService inMemoryRedis = newInMemoryTokenRedisService(redisStore);
+
+    for (int i = 0; i < 4; i++) {
+      inMemoryRedis.recordFailedLoginAttempt("Customer@Example.COM");
+    }
+    assertThat(inMemoryRedis.isLoginBlocked("customer@example.com")).isFalse();
+
+    inMemoryRedis.recordFailedLoginAttempt("  CUSTOMER@EXAMPLE.COM ");
+    assertThat(inMemoryRedis.isLoginBlocked("customer@example.com")).isTrue();
+    assertThat(inMemoryRedis.isLoginBlocked("Customer@Example.com")).isTrue();
+
+    inMemoryRedis.clearFailedLoginAttempts("CUSTOMER@example.com");
+    assertThat(inMemoryRedis.isLoginBlocked("customer@example.com")).isFalse();
+  }
+
   private AuthenticationService newAuthenticationServiceWith(TokenRedisService redisService) {
     AuthenticationService svc =
         new AuthenticationService(
@@ -842,6 +860,22 @@ class AuthenticationServiceOtpTest {
             })
         .when(valueOps)
         .set(anyString(), anyString(), any(Duration.class));
+    when(valueOps.setIfAbsent(anyString(), anyString(), any(Duration.class)))
+        .thenAnswer(
+            inv ->
+                store.putIfAbsent(inv.getArgument(0, String.class), inv.getArgument(1, String.class))
+                    == null);
+    when(redisTemplate.execute(any(), anyList(), any()))
+        .thenAnswer(
+            inv -> {
+              @SuppressWarnings("unchecked")
+              java.util.List<String> keys = inv.getArgument(1, java.util.List.class);
+              String token = inv.getArgument(2, String.class);
+              if (keys != null && !keys.isEmpty() && token != null) {
+                return store.remove(keys.get(0), token) ? 1L : 0L;
+              }
+              return 0L;
+            });
     when(valueOps.getAndSet(anyString(), anyString()))
         .thenAnswer(
             inv -> store.put(inv.getArgument(0, String.class), inv.getArgument(1, String.class)));

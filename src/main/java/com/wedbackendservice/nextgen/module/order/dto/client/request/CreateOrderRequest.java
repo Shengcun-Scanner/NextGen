@@ -36,6 +36,8 @@ public class CreateOrderRequest {
 
   String note;
 
+  @Builder.Default boolean buyNow = false;
+
   @NotEmpty(message = "Danh sách sản phẩm (items) không được để trống")
   @Valid
   List<OrderItemRequest> items;

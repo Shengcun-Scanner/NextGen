@@ -9,6 +9,7 @@ import com.wedbackendservice.nextgen.core.dto.session.UploadSessionData;
 import java.time.Duration;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -304,8 +305,16 @@ public class TokenRedisService {
 
   // ===== RATE LIMIT LOGIN =====
 
+  private static String normalizeLoginIdentity(String identity) {
+    return identity == null ? "" : identity.trim().toLowerCase(Locale.ROOT);
+  }
+
   public boolean isLoginBlocked(String identity) {
-    String val = redisTemplate.opsForValue().get(LOGIN_FAIL_PREFIX + identity);
+    String normalized = normalizeLoginIdentity(identity);
+    if (normalized.isEmpty()) {
+      return false;
+    }
+    String val = redisTemplate.opsForValue().get(LOGIN_FAIL_PREFIX + normalized);
     try {
       return val != null && Integer.parseInt(val) >= MAX_FAILED_ATTEMPTS;
     } catch (NumberFormatException e) {
@@ -314,14 +323,22 @@ public class TokenRedisService {
   }
 
   public long recordFailedLoginAttempt(String identity) {
-    String key = LOGIN_FAIL_PREFIX + identity;
+    String normalized = normalizeLoginIdentity(identity);
+    if (normalized.isEmpty()) {
+      return 1L;
+    }
+    String key = LOGIN_FAIL_PREFIX + normalized;
     Long attempts = redisTemplate.opsForValue().increment(key);
     redisTemplate.expire(key, FAIL_LOCK_DURATION); // set mỗi lần, tránh key không bao giờ hết hạn
     return attempts != null ? attempts : 1L;
   }
 
   public void clearFailedLoginAttempts(String identity) {
-    delete(LOGIN_FAIL_PREFIX + identity);
+    String normalized = normalizeLoginIdentity(identity);
+    if (normalized.isEmpty()) {
+      return;
+    }
+    delete(LOGIN_FAIL_PREFIX + normalized);
   }
 
   // ===== RATE LIMIT OTP SENDING (IP & TARGET) =====

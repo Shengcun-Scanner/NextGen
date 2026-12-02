@@ -3,11 +3,14 @@ package com.wedbackendservice.nextgen.module.user.repository;
 import com.wedbackendservice.nextgen.module.user.entity.User;
 import com.wedbackendservice.nextgen.module.user.enums.Role;
 import com.wedbackendservice.nextgen.module.user.enums.UserStatus;
+import jakarta.persistence.LockModeType;
+import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
@@ -46,6 +49,11 @@ public interface UserRepository extends JpaRepository<User, Long>, JpaSpecificat
   long countByPhoneExcludingUser(@Param("phone") String phone, @Param("userId") Long userId);
 
   long countByRoleAndStatus(Role role, UserStatus status);
+
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  @Query("SELECT u FROM User u WHERE u.role = :role AND u.status = :status")
+  List<User> findByRoleAndStatusForUpdate(
+      @Param("role") Role role, @Param("status") UserStatus status);
 
   long countByRole(Role role);
 

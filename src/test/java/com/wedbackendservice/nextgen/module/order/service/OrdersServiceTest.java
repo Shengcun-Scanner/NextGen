@@ -23,7 +23,14 @@ import com.wedbackendservice.nextgen.module.order.adapter.out.persistence.Invent
 import com.wedbackendservice.nextgen.module.order.adapter.out.persistence.NotificationPersistenceAdapter;
 import com.wedbackendservice.nextgen.module.order.adapter.out.persistence.PaymentPersistenceAdapter;
 import com.wedbackendservice.nextgen.module.order.adapter.out.persistence.ShipmentPersistenceAdapter;
+import com.wedbackendservice.nextgen.module.order.dto.client.request.OrderItemRequest;
 import com.wedbackendservice.nextgen.module.order.dto.portal.request.PackExportOrderRequest;
+import com.wedbackendservice.nextgen.module.order.port.out.product.ProductCatalogPort;
+import com.wedbackendservice.nextgen.module.order.port.out.voucher.VoucherPort;
+import com.wedbackendservice.nextgen.module.payment.dto.portal.response.PaymentLedgerSummaryResponse;
+import com.wedbackendservice.nextgen.module.payment.enums.PaymentStatus;
+import com.wedbackendservice.nextgen.module.payment.mapper.AdminPaymentMapper;
+import com.wedbackendservice.nextgen.module.payment.service.portal.AdminPaymentsService;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
 import com.wedbackendservice.nextgen.module.order.mapper.OrderMapper;
 import com.wedbackendservice.nextgen.module.order.port.out.inventory.InventoryPort;
@@ -217,5 +224,72 @@ class OrdersServiceTest {
 
     assertThat(blankRefPayment.getTransactionRef()).startsWith("TXN-");
     assertThat(blankRefPayment.getStatus()).isEqualTo("SUCCESS");
+  }
+
+  @Test
+  void orderPricingService_validateAndConsolidateItems_blocksOverflowAndExcessiveQuantity() {
+    OrderPricingService pricingService =
+        new OrderPricingService(
+            org.mockito.Mockito.mock(ProductCatalogPort.class),
+            org.mockito.Mockito.mock(VoucherPort.class),
+            shippingFeeCalculator);
+
+    java.util.List<OrderItemRequest> overflowItems =
+        java.util.List.of(
+            OrderItemRequest.builder().variantId(1L).quantity(Integer.MAX_VALUE).build(),
+            OrderItemRequest.builder().variantId(1L).quantity(1).build());
+
+    assertThatThrownBy(() -> pricingService.validateAndConsolidateItems(overflowItems))
+        .isInstanceOf(AppException.class)
+        .extracting(ex -> ((AppException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.INVALID_REQUEST);
+
+    java.util.List<OrderItemRequest> overLimitItems =
+        java.util.List.of(
+            OrderItemRequest.builder().variantId(1L).quantity(500).build(),
+            OrderItemRequest.builder().variantId(1L).quantity(500).build());
+
+    assertThatThrownBy(() -> pricingService.validateAndConsolidateItems(overLimitItems))
+        .isInstanceOf(AppException.class)
+        .extracting(ex -> ((AppException) ex).getErrorCode())
+        .isEqualTo(ErrorCode.INVALID_REQUEST);
+  }
+
+  @Test
+  void adminPaymentsService_getLedgerSummary_separatesRefundPendingFromTotalPending() {
+    AdminPaymentsService adminPaymentsService =
+        new AdminPaymentsService(
+            paymentRepository,
+            securityHelper,
+            org.mockito.Mockito.mock(AdminPaymentMapper.class));
+
+    when(paymentRepository.summarizePayments(any(), any()))
+        .thenReturn(
+            java.util.List.of(
+                new Object[] {
+                  PaymentStatus.PENDING.name(), "BANK_TRANSFER", 2L, BigDecimal.valueOf(200000)
+                },
+                new Object[] {
+                  PaymentStatus.REFUND_PENDING.name(),
+                  "BANK_TRANSFER",
+                  1L,
+                  BigDecimal.valueOf(150000)
+                }));
+
+    PaymentLedgerSummaryResponse summary = adminPaymentsService.getLedgerSummary(null, null);
+
+    assertThat(summary.getTotalPending()).isEqualByComparingTo("200000");
+    assertThat(summary.getTotalRefundPending()).isEqualByComparingTo("150000");
+    assertThat(summary.getPendingTransactions()).isEqualTo(2L);
+  }
+
+  @Test
+  void ordersService_getAdminOrders_forwardsSearchAndDateFilters() {
+    java.time.LocalDate from = java.time.LocalDate.of(2026, 12, 1);
+    java.time.LocalDate to = java.time.LocalDate.of(2026, 12, 2);
+
+    ordersService.getAdminOrders(1, 10, "ALL", "ALL", "DH-123", from, to);
+
+    verify(ordersQueryService).getAdminOrders(1, 10, "ALL", "ALL", "DH-123", from, to);
   }
 }

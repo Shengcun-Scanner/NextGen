@@ -1,5 +1,6 @@
 package com.wedbackendservice.nextgen.core.listener.saga;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.event.saga.PaymentResultEvent;
@@ -9,8 +10,10 @@ import com.wedbackendservice.nextgen.core.outbox.service.OutboxService;
 import com.wedbackendservice.nextgen.module.notification.service.InboxService;
 import com.wedbackendservice.nextgen.module.order.entity.Order;
 import com.wedbackendservice.nextgen.module.order.entity.OrderStatusHistory;
+import com.wedbackendservice.nextgen.module.order.port.out.voucher.VoucherPort;
 import com.wedbackendservice.nextgen.module.order.repository.OrderRepository;
 import com.wedbackendservice.nextgen.module.order.repository.OrderStatusHistoryRepository;
+import com.wedbackendservice.nextgen.module.payment.enums.PaymentStatus;
 import java.time.LocalDateTime;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -27,6 +30,7 @@ public class OrderSagaListener {
   private final OrderStatusHistoryRepository orderStatusHistoryRepository;
   private final OutboxService outboxService;
   private final InboxService inboxService;
+  private final VoucherPort voucherPort;
   private final ObjectMapper objectMapper;
 
   /**
@@ -37,9 +41,14 @@ public class OrderSagaListener {
   @KafkaListener(topics = KafkaTopics.PAYMENT_EVENTS, groupId = "nextgen-order-saga")
   @Transactional
   public void handlePaymentResult(String payload) {
+    PaymentResultEvent event;
     try {
-      PaymentResultEvent event = objectMapper.readValue(payload, PaymentResultEvent.class);
-      String consumerGroup = "nextgen-order-saga";
+      event = objectMapper.readValue(payload, PaymentResultEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[OrderSaga] Lỗi parse JSON PaymentResult: {}", e.getMessage(), e);
+      return;
+    }
+    String consumerGroup = "nextgen-order-saga";
 
       if (inboxService.isAlreadyProcessed(event.getEventId(), consumerGroup)) {
         log.info("[OrderSaga] Event {} already processed, skipping", event.getEventId());
@@ -144,19 +153,20 @@ public class OrderSagaListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), consumerGroup, "PaymentResult", event.getOrderCode());
-
-    } catch (Exception e) {
-      log.error("[OrderSaga] Error processing PaymentResult: {}", e.getMessage(), e);
-    }
   }
 
   /** Bước 18-19: Nhận StockReleased -> Cập nhật Order sang CANCELLED */
   @KafkaListener(topics = KafkaTopics.STOCK_RELEASED, groupId = "nextgen-order-cancel")
   @Transactional
   public void handleStockReleased(String payload) {
+    StockReleasedEvent event;
     try {
-      StockReleasedEvent event = objectMapper.readValue(payload, StockReleasedEvent.class);
-      String consumerGroup = "nextgen-order-cancel";
+      event = objectMapper.readValue(payload, StockReleasedEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[OrderSaga] Lỗi parse JSON StockReleased: {}", e.getMessage(), e);
+      return;
+    }
+    String consumerGroup = "nextgen-order-cancel";
 
       if (inboxService.isAlreadyProcessed(event.getEventId(), consumerGroup)) {
         log.info(
@@ -177,12 +187,17 @@ public class OrderSagaListener {
       String prevStatus = order.getStatus();
       if (!"CANCELLED".equalsIgnoreCase(prevStatus)) {
         order.setStatus("CANCELLED");
+        order.setPaymentStatus(PaymentStatus.CANCELLED.name());
         order.setCancelReason(
             event.getMessage() != null
                 ? event.getMessage()
                 : "Thanh toán thất bại, đã hoàn lại tồn kho qua Saga");
         order.setUpdatedAt(LocalDateTime.now());
         orderRepository.save(order);
+
+        if (order.getVoucher() != null && order.getVoucher().getVoucherId() != null) {
+          voucherPort.releaseVoucher(order.getVoucher().getVoucherId());
+        }
 
         orderStatusHistoryRepository.save(
             OrderStatusHistory.builder()
@@ -200,9 +215,5 @@ public class OrderSagaListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), consumerGroup, "StockReleased", event.getOrderCode());
-
-    } catch (Exception e) {
-      log.error("[OrderSaga] Error processing StockReleased: {}", e.getMessage(), e);
-    }
   }
 }

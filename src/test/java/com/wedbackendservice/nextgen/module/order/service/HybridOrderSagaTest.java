@@ -10,6 +10,7 @@ import com.wedbackendservice.nextgen.core.config.BankTransferConfig;
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.event.saga.OrderCreatedEvent;
 import com.wedbackendservice.nextgen.core.event.saga.PaymentResultEvent;
+import com.wedbackendservice.nextgen.core.event.saga.StockReleasedEvent;
 import com.wedbackendservice.nextgen.core.event.saga.StockReservedEvent;
 import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
@@ -37,6 +38,8 @@ import com.wedbackendservice.nextgen.module.order.port.out.inventory.InventoryUn
 import com.wedbackendservice.nextgen.module.order.port.out.notification.NotificationPort;
 import com.wedbackendservice.nextgen.module.order.port.out.payment.PaymentPort;
 import com.wedbackendservice.nextgen.module.order.port.out.shipment.ShipmentPort;
+import com.wedbackendservice.nextgen.module.order.port.out.voucher.VoucherPort;
+import com.wedbackendservice.nextgen.module.voucher.entity.Voucher;
 import com.wedbackendservice.nextgen.module.order.repository.OrderItemRepository;
 import com.wedbackendservice.nextgen.module.order.repository.OrderRepository;
 import com.wedbackendservice.nextgen.module.order.repository.OrderStatusHistoryRepository;
@@ -83,6 +86,7 @@ class HybridOrderSagaTest {
   @Mock private InventoryService inventoryService;
   @Mock private PaymentRepository paymentRepository;
   @Mock private InboxService inboxService;
+  @Mock private VoucherPort voucherPort;
   @Mock private BankTransferConfig bankTransferConfig;
   @Mock private OrderStateService orderStateService;
 
@@ -138,6 +142,7 @@ class HybridOrderSagaTest {
             orderStatusHistoryRepository,
             outboxService,
             inboxService,
+            voucherPort,
             objectMapper);
     cartEventListener = new CartEventListener(cartPort, inboxService, objectMapper);
     notificationEventListener =
@@ -574,5 +579,116 @@ class HybridOrderSagaTest {
             captor.capture());
     assertThat(captor.getValue().isSuccess()).isTrue();
     assertThat(captor.getValue().getEventId()).isNotBlank();
+  }
+
+  @Test
+  void cartEventListener_skipsCartCleanupWhenBuyNowTrue_andDefersAsyncUntilStockReserved()
+      throws Exception {
+    OrderCreatedEvent buyNowSyncEvent =
+        OrderCreatedEvent.builder()
+            .orderId(980L)
+            .orderCode("DH-980")
+            .userId(1L)
+            .syncCompleted(true)
+            .buyNow(true)
+            .items(
+                List.of(
+                    OrderCreatedEvent.OrderItemDto.builder().variantId(101L).quantity(1).build()))
+            .build();
+    when(inboxService.isAlreadyProcessed(buyNowSyncEvent.getEventId(), "nextgen-cart-cleanup"))
+        .thenReturn(false);
+
+    cartEventListener.handleOrderCreated(objectMapper.writeValueAsString(buyNowSyncEvent));
+    verify(cartPort, never()).clearCartItems(any(), any());
+
+    OrderCreatedEvent asyncCartEvent =
+        OrderCreatedEvent.builder()
+            .orderId(981L)
+            .orderCode("DH-981")
+            .userId(1L)
+            .syncCompleted(false)
+            .buyNow(false)
+            .items(
+                List.of(
+                    OrderCreatedEvent.OrderItemDto.builder().variantId(102L).quantity(1).build()))
+            .build();
+    when(inboxService.isAlreadyProcessed(asyncCartEvent.getEventId(), "nextgen-cart-cleanup"))
+        .thenReturn(false);
+
+    cartEventListener.handleOrderCreated(objectMapper.writeValueAsString(asyncCartEvent));
+    verify(cartPort, never()).clearCartItems(any(), any());
+
+    StockReservedEvent reservedEvent =
+        StockReservedEvent.builder()
+            .orderId(981L)
+            .orderCode("DH-981")
+            .userId(1L)
+            .success(true)
+            .buyNow(false)
+            .items(asyncCartEvent.getItems())
+            .build();
+    when(inboxService.isAlreadyProcessed(reservedEvent.getEventId(), "nextgen-cart-cleanup"))
+        .thenReturn(false);
+
+    cartEventListener.handleStockReserved(objectMapper.writeValueAsString(reservedEvent));
+    verify(cartPort).clearCartItems(eq(1L), argThat(ids -> ids.contains(102L)));
+  }
+
+  @Test
+  void cartEventListener_rethrowsRuntimeException_andSkipsInvalidJson() throws Exception {
+    cartEventListener.handleOrderCreated("{invalid-json");
+    verify(cartPort, never()).clearCartItems(any(), any());
+
+    OrderCreatedEvent event =
+        OrderCreatedEvent.builder()
+            .orderId(982L)
+            .orderCode("DH-982")
+            .userId(1L)
+            .syncCompleted(true)
+            .buyNow(false)
+            .items(
+                List.of(
+                    OrderCreatedEvent.OrderItemDto.builder().variantId(103L).quantity(1).build()))
+            .build();
+    when(inboxService.isAlreadyProcessed(event.getEventId(), "nextgen-cart-cleanup"))
+        .thenReturn(false);
+    doThrow(new RuntimeException("DB down")).when(cartPort).clearCartItems(eq(1L), any());
+
+    assertThatThrownBy(
+            () -> cartEventListener.handleOrderCreated(objectMapper.writeValueAsString(event)))
+        .isInstanceOf(RuntimeException.class)
+        .hasMessageContaining("DB down");
+  }
+
+  @Test
+  void orderSagaListener_handleStockReleased_releasesVoucherAndSetsPaymentStatusCancelled()
+      throws Exception {
+    Voucher voucher = Voucher.builder().voucherId(55L).voucherCode("V55").build();
+    Order order =
+        Order.builder()
+            .orderId(983L)
+            .orderCode("DH-983")
+            .status(OrderStatus.PENDING.name())
+            .paymentStatus(PaymentStatus.UNPAID.name())
+            .voucher(voucher)
+            .build();
+    StockReleasedEvent releasedEvent =
+        StockReleasedEvent.builder()
+            .orderId(983L)
+            .orderCode("DH-983")
+            .success(true)
+            .message("Hết hàng")
+            .build();
+
+    when(inboxService.isAlreadyProcessed(releasedEvent.getEventId(), "nextgen-order-cancel"))
+        .thenReturn(false);
+    when(orderRepository.findById(983L)).thenReturn(Optional.of(order));
+
+    orderSagaListener.handleStockReleased(objectMapper.writeValueAsString(releasedEvent));
+
+    assertThat(order.getStatus()).isEqualTo(OrderStatus.CANCELLED.name());
+    assertThat(order.getPaymentStatus()).isEqualTo(PaymentStatus.CANCELLED.name());
+    verify(voucherPort).releaseVoucher(55L);
+    verify(orderRepository).save(order);
   }
 }

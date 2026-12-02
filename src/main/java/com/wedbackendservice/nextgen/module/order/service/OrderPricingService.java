@@ -147,12 +147,25 @@ public class OrderPricingService {
         .build();
   }
 
+  private static final int MAX_QUANTITY_PER_SKU = 999;
+
   public Map<Long, Integer> validateAndConsolidateItems(List<OrderItemRequest> items) {
     Map<Long, Integer> consolidated = new TreeMap<>();
     if (items != null) {
       for (OrderItemRequest req : items) {
         if (req.getVariantId() != null && req.getQuantity() != null && req.getQuantity() > 0) {
-          consolidated.merge(req.getVariantId(), req.getQuantity(), Integer::sum);
+          int merged;
+          try {
+            merged = consolidated.merge(req.getVariantId(), req.getQuantity(), Math::addExact);
+          } catch (ArithmeticException ex) {
+            throw new AppException(
+                ErrorCode.INVALID_REQUEST, "Số lượng sản phẩm vượt quá giới hạn cho phép!");
+          }
+          if (merged > MAX_QUANTITY_PER_SKU) {
+            throw new AppException(
+                ErrorCode.INVALID_REQUEST,
+                "Số lượng mỗi sản phẩm trong đơn hàng tối đa là " + MAX_QUANTITY_PER_SKU + "!");
+          }
         }
       }
     }

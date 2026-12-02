@@ -1,5 +1,6 @@
 package com.wedbackendservice.nextgen.core.listener.saga;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
 import com.wedbackendservice.nextgen.core.event.saga.OrderCreatedEvent;
@@ -32,9 +33,14 @@ public class InventorySagaListener {
   @KafkaListener(topics = KafkaTopics.ORDER_CREATED, groupId = "nextgen-inventory-saga")
   @Transactional
   public void handleOrderCreated(String payload) {
+    OrderCreatedEvent event;
     try {
-      OrderCreatedEvent event = objectMapper.readValue(payload, OrderCreatedEvent.class);
-      String consumerGroup = "nextgen-inventory-saga";
+      event = objectMapper.readValue(payload, OrderCreatedEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[InventorySaga] Lỗi parse JSON OrderCreated: {}", e.getMessage(), e);
+      return;
+    }
+    String consumerGroup = "nextgen-inventory-saga";
 
       if (inboxService.isAlreadyProcessed(event.getEventId(), consumerGroup)) {
         log.info("[InventorySaga] Event {} already processed, skipping", event.getEventId());
@@ -73,9 +79,11 @@ public class InventorySagaListener {
                 .correlationId(event.getCorrelationId())
                 .orderId(event.getOrderId())
                 .orderCode(event.getOrderCode())
+                .userId(event.getUserId())
                 .paymentMethod(event.getPaymentMethod())
                 .totalAmount(event.getTotalAmount())
                 .success(false)
+                .buyNow(event.isBuyNow())
                 .message("Không đủ số lượng khả dụng trong kho hoặc đơn hàng không hợp lệ!")
                 .items(event.getItems())
                 .build();
@@ -98,9 +106,11 @@ public class InventorySagaListener {
               .correlationId(event.getCorrelationId())
               .orderId(event.getOrderId())
               .orderCode(event.getOrderCode())
+              .userId(event.getUserId())
               .paymentMethod(event.getPaymentMethod())
               .totalAmount(event.getTotalAmount())
               .success(true)
+              .buyNow(event.isBuyNow())
               .message("Giữ chỗ tồn kho thành công")
               .items(event.getItems())
               .build();
@@ -114,19 +124,20 @@ public class InventorySagaListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), consumerGroup, "OrderCreated", event.getOrderCode());
-
-    } catch (Exception e) {
-      log.error("[InventorySaga] Error processing OrderCreated: {}", e.getMessage(), e);
-    }
   }
 
   /** Bước 15-17: Nhận ReleaseStock -> Hoàn tồn kho -> Bắn StockReleased */
   @KafkaListener(topics = KafkaTopics.RELEASE_STOCK, groupId = "nextgen-inventory-compensate")
   @Transactional
   public void handleReleaseStock(String payload) {
+    ReleaseStockEvent event;
     try {
-      ReleaseStockEvent event = objectMapper.readValue(payload, ReleaseStockEvent.class);
-      String consumerGroup = "nextgen-inventory-compensate";
+      event = objectMapper.readValue(payload, ReleaseStockEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[InventorySaga] Lỗi parse JSON ReleaseStock: {}", e.getMessage(), e);
+      return;
+    }
+    String consumerGroup = "nextgen-inventory-compensate";
 
       if (inboxService.isAlreadyProcessed(event.getEventId(), consumerGroup)) {
         log.info(
@@ -160,9 +171,5 @@ public class InventorySagaListener {
       inboxService.markAsProcessed(
           event.getEventId(), consumerGroup, "ReleaseStock", event.getOrderCode());
       log.info("[InventorySaga] Stock successfully released for order #{}", event.getOrderCode());
-
-    } catch (Exception e) {
-      log.error("[InventorySaga] Error processing ReleaseStock: {}", e.getMessage(), e);
-    }
   }
 }

@@ -178,6 +178,46 @@ class AdminUsersServiceRbacTest {
     verify(auditLogRepository).findUserTargetAuditLogs(org.mockito.ArgumentMatchers.eq(300L), any());
   }
 
+  @Test
+  void updateUserStatusAndRole_usePessimisticLockAndRejectLastActiveAdmin() {
+    authenticateAs(adminActor);
+    when(userRepository.findById(1L)).thenReturn(Optional.of(adminActor));
+
+    User otherActiveAdmin =
+        User.builder()
+            .userId(99L)
+            .fullName("Last Admin")
+            .email("last@nextgen.vn")
+            .role(Role.ADMIN)
+            .status(UserStatus.ACTIVE)
+            .build();
+    when(userRepository.findById(99L)).thenReturn(Optional.of(otherActiveAdmin));
+    when(userRepository.findByRoleAndStatusForUpdate(Role.ADMIN, UserStatus.ACTIVE))
+        .thenReturn(List.of(otherActiveAdmin));
+
+    UpdateUserStatusRequest lockReq = new UpdateUserStatusRequest();
+    lockReq.setStatus(UserStatus.LOCKED);
+    lockReq.setLockReason("Test lock");
+    assertThatThrownBy(() -> adminUsersService.updateUserStatus(99L, lockReq))
+        .isInstanceOf(AppException.class)
+        .satisfies(
+            ex ->
+                assertThat(((AppException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.CANNOT_LOCK_LAST_ADMIN));
+
+    UpdateUserRoleRequest demoteReq =
+        UpdateUserRoleRequest.builder().role(Role.STAFF).reason("Test demote").build();
+    assertThatThrownBy(() -> adminUsersService.updateUserRole(99L, demoteReq))
+        .isInstanceOf(AppException.class)
+        .satisfies(
+            ex ->
+                assertThat(((AppException) ex).getErrorCode())
+                    .isEqualTo(ErrorCode.CANNOT_DEMOTE_LAST_ADMIN));
+
+    verify(userRepository, org.mockito.Mockito.times(2))
+        .findByRoleAndStatusForUpdate(Role.ADMIN, UserStatus.ACTIVE);
+  }
+
   private static void authenticateAs(User actor) {
     var auth =
         new UsernamePasswordAuthenticationToken(

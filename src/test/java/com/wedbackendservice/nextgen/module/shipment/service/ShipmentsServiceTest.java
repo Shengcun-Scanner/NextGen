@@ -127,9 +127,10 @@ class ShipmentsServiceTest {
   void trackShipment_Success_MasksPII() {
     when(shipmentRepository.findByTrackingCodeOrOrderCode("VN123456789"))
         .thenReturn(Optional.of(shipment));
+    when(securityHelper.getCurrentUser()).thenThrow(new AppException(ErrorCode.UNAUTHENTICATED));
     when(orderItemRepository.findByOrderId(100L)).thenReturn(List.of(orderItem));
 
-    ShipmentTrackResponse response = shipmentsService.trackShipment("VN123456789");
+    ShipmentTrackResponse response = shipmentsService.trackShipment("VN123456789", "5678");
 
     assertThat(response).isNotNull();
     assertThat(response.getTrackingCode()).isEqualTo("VN123456789");
@@ -141,11 +142,39 @@ class ShipmentsServiceTest {
   }
 
   @Test
+  void trackShipment_AnonymousWithoutOrWrongPhone_ThrowsForbidden() {
+    when(shipmentRepository.findByTrackingCodeOrOrderCode("VN123456789"))
+        .thenReturn(Optional.of(shipment));
+    when(securityHelper.getCurrentUser()).thenThrow(new AppException(ErrorCode.UNAUTHENTICATED));
+
+    assertThatThrownBy(() -> shipmentsService.trackShipment("VN123456789", null))
+        .isInstanceOf(AppException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.FORBIDDEN);
+
+    assertThatThrownBy(() -> shipmentsService.trackShipment("VN123456789", "9999"))
+        .isInstanceOf(AppException.class)
+        .extracting("errorCode")
+        .isEqualTo(ErrorCode.FORBIDDEN);
+  }
+
+  @Test
+  void trackShipment_OwnerOrStaffWithoutPhone_Success() {
+    when(shipmentRepository.findByTrackingCodeOrOrderCode("VN123456789"))
+        .thenReturn(Optional.of(shipment));
+    when(securityHelper.getCurrentUser()).thenReturn(customer);
+    when(orderItemRepository.findByOrderId(100L)).thenReturn(List.of(orderItem));
+
+    ShipmentTrackResponse response = shipmentsService.trackShipment("VN123456789", null);
+    assertThat(response.getTrackingCode()).isEqualTo("VN123456789");
+  }
+
+  @Test
   void trackShipment_NotFound_ThrowsException() {
     when(shipmentRepository.findByTrackingCodeOrOrderCode("NOT_FOUND"))
         .thenReturn(Optional.empty());
 
-    assertThatThrownBy(() -> shipmentsService.trackShipment("NOT_FOUND"))
+    assertThatThrownBy(() -> shipmentsService.trackShipment("NOT_FOUND", null))
         .isInstanceOf(AppException.class)
         .extracting("errorCode")
         .isEqualTo(ErrorCode.SHIPMENT_NOT_FOUND);

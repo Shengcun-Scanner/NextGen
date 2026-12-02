@@ -29,7 +29,9 @@ import com.wedbackendservice.nextgen.module.user.enums.Role;
 import jakarta.persistence.criteria.Predicate;
 import java.math.BigDecimal;
 import java.time.Clock;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
 import java.time.temporal.ChronoUnit;
 import java.util.*;
 import java.util.stream.Collectors;
@@ -263,6 +265,18 @@ public class OrdersQueryService {
   @Transactional(readOnly = true)
   public AdminOrderListResponse getAdminOrders(
       int page, int size, String status, String paymentStatus) {
+    return getAdminOrders(page, size, status, paymentStatus, null, null, null);
+  }
+
+  @Transactional(readOnly = true)
+  public AdminOrderListResponse getAdminOrders(
+      int page,
+      int size,
+      String status,
+      String paymentStatus,
+      String search,
+      LocalDate fromDate,
+      LocalDate toDate) {
     securityHelper.authenticateStaffOrAdmin();
 
     int safePage = Math.max(page, 1) - 1;
@@ -281,6 +295,25 @@ public class OrdersQueryService {
           if (StringUtils.hasText(paymentStatus) && !paymentStatus.equalsIgnoreCase("ALL")) {
             predicates.add(
                 cb.equal(cb.upper(root.get("paymentStatus")), paymentStatus.trim().toUpperCase()));
+          }
+
+          if (StringUtils.hasText(search)) {
+            String like = "%" + search.trim().toLowerCase() + "%";
+            predicates.add(
+                cb.or(
+                    cb.like(cb.lower(root.get("orderCode")), like),
+                    cb.like(cb.lower(root.get("recipientName")), like),
+                    cb.like(cb.lower(root.get("recipientPhone")), like)));
+          }
+
+          if (fromDate != null) {
+            predicates.add(
+                cb.greaterThanOrEqualTo(root.get("createdAt"), fromDate.atStartOfDay()));
+          }
+
+          if (toDate != null) {
+            predicates.add(
+                cb.lessThanOrEqualTo(root.get("createdAt"), toDate.atTime(LocalTime.MAX)));
           }
 
           return cb.and(predicates.toArray(new Predicate[0]));

@@ -20,9 +20,11 @@ public class StockReservedEvent {
 
   Long orderId;
   String orderCode;
+  Long userId;
   String paymentMethod;
   BigDecimal totalAmount;
   boolean success;
+  @Builder.Default boolean buyNow = false;
   String message;
   List<OrderCreatedEvent.OrderItemDto> items;
 }

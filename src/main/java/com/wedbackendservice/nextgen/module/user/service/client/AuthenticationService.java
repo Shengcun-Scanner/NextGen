@@ -83,6 +83,9 @@ public class AuthenticationService {
   private static final int OTP_COOLDOWN_SECONDS = 60;
   private static final int REGISTRATION_EXPIRE_SECONDS = 300;
   private static final java.time.Duration REGISTER_LOCK_TTL = java.time.Duration.ofSeconds(10);
+  private static final java.time.Duration REFRESH_LOCK_TTL = java.time.Duration.ofSeconds(5);
+  private static final int REFRESH_LOCK_MAX_RETRIES = 10;
+  private static final long REFRESH_LOCK_RETRY_MILLIS = 50L;
   private static final long REGISTER_IDEMPOTENT_TTL_SECONDS = 60L;
   private static final int MAX_FAILED_LOGIN = 5;
   private static final String TOKEN_TYPE_CLAIM = "token_type";
@@ -134,7 +137,7 @@ public class AuthenticationService {
   }
 
   private User verifyLoginCredentials(LoginInitiateRequest request) {
-    String identity = request.getIdentity().trim();
+    String identity = UsersService.normalizeIdentity(request.getIdentity());
 
     if (tokenRedisService.isLoginBlocked(identity)) {
       log.warn("Identity {} bị tạm khóa do nhập sai quá {} lần", identity, MAX_FAILED_LOGIN);
@@ -154,7 +157,7 @@ public class AuthenticationService {
 
   /** API 1: Kiểm tra mật khẩu; gửi OTP nếu cấu hình yes hoặc cấp JWT trực tiếp nếu cấu hình no. */
   public LoginInitiateResponse initiateLogin(LoginInitiateRequest request) {
-    String identity = request.getIdentity().trim();
+    String identity = UsersService.normalizeIdentity(request.getIdentity());
     User user = verifyLoginCredentials(request);
 
     if (!isLoginOtpRequired()) {
@@ -282,8 +285,8 @@ public class AuthenticationService {
 
   /** API 4: Đăng ký bước 1. */
   public RegisterInitiateResponse initiateRegister(RegisterInitiateRequest request) {
-    String email = request.getEmail().trim();
-    String phone = request.getPhone().trim();
+    String email = UsersService.normalizeEmail(request.getEmail());
+    String phone = UsersService.normalizePhone(request.getPhone());
 
     if (!request.getPassword().equals(request.getConfirmPassword())) {
       throw new AppException(ErrorCode.PASSWORD_NOT_MATCH);
@@ -500,7 +503,7 @@ public class AuthenticationService {
 
   /** API 7: Quên mật khẩu. */
   public ForgotPasswordResponse forgotPassword(ForgotPasswordRequest request) {
-    String identity = request.getIdentity().trim();
+    String identity = UsersService.normalizeIdentity(request.getIdentity());
 
     User user =
         userRepository
@@ -639,30 +642,56 @@ public class AuthenticationService {
     String sessionId = claims.getStringClaim(SESSION_ID_CLAIM);
     Long tokenVersion = extractTokenVersion(claims);
 
-    // Check lock status before version/session check so locked users get 403 USER_LOCKED + reason.
-    User user = findUser(userId);
-    assertNotLocked(user);
-
-    if (!tokenRedisService.isTokenVersionValid(
-        userId, tokenVersion, userRepository::findTokenVersionByUserId)) {
-      throw new AppException(ErrorCode.UNAUTHENTICATED);
+    String lockKey = "lock:refresh:" + userId + ":" + (sessionId != null ? sessionId : "default");
+    String lockToken = acquireRefreshLockWithRetry(lockKey);
+    if (lockToken == null) {
+      throw new AppException(ErrorCode.TOO_MANY_REQUESTS);
     }
 
-    TokenPair tokenPair = tokenRedisService.getTokenPair(userId, sessionId);
-    if (tokenPair == null || !tokenPair.getRefreshToken().equals(request.getRefreshToken())) {
-      throw new AppException(ErrorCode.UNAUTHENTICATED);
-    }
-    if (!Objects.equals(tokenVersion, user.getEffectiveTokenVersion())) {
-      throw new AppException(ErrorCode.UNAUTHENTICATED);
-    }
+    try {
+      // Check lock status before version/session check so locked users get 403 USER_LOCKED + reason.
+      User user = findUser(userId);
+      assertNotLocked(user);
 
-    // Overwriting the same sessionId rotates both tokens and invalidates the old pair immediately.
-    AuthenticationResponse authenticationResponse = generateToken(user, sessionId);
-    return RefreshTokenResponse.builder()
-        .accessToken(authenticationResponse.getAccessToken())
-        .refreshToken(authenticationResponse.getRefreshToken())
-        .expiresIn(accessExpiration)
-        .build();
+      if (!tokenRedisService.isTokenVersionValid(
+          userId, tokenVersion, userRepository::findTokenVersionByUserId)) {
+        throw new AppException(ErrorCode.UNAUTHENTICATED);
+      }
+
+      TokenPair tokenPair = tokenRedisService.getTokenPair(userId, sessionId);
+      if (tokenPair == null || !tokenPair.getRefreshToken().equals(request.getRefreshToken())) {
+        throw new AppException(ErrorCode.UNAUTHENTICATED);
+      }
+      if (!Objects.equals(tokenVersion, user.getEffectiveTokenVersion())) {
+        throw new AppException(ErrorCode.UNAUTHENTICATED);
+      }
+
+      // Overwriting the same sessionId rotates both tokens and invalidates the old pair immediately.
+      AuthenticationResponse authenticationResponse = generateToken(user, sessionId);
+      return RefreshTokenResponse.builder()
+          .accessToken(authenticationResponse.getAccessToken())
+          .refreshToken(authenticationResponse.getRefreshToken())
+          .expiresIn(accessExpiration)
+          .build();
+    } finally {
+      tokenRedisService.releaseDistributedLock(lockKey, lockToken);
+    }
+  }
+
+  private String acquireRefreshLockWithRetry(String lockKey) {
+    for (int attempt = 0; attempt < REFRESH_LOCK_MAX_RETRIES; attempt++) {
+      String token = tokenRedisService.tryAcquireDistributedLock(lockKey, REFRESH_LOCK_TTL);
+      if (token != null) {
+        return token;
+      }
+      try {
+        Thread.sleep(REFRESH_LOCK_RETRY_MILLIS);
+      } catch (InterruptedException ex) {
+        Thread.currentThread().interrupt();
+        return null;
+      }
+    }
+    return null;
   }
 
   /** API 11: Đăng xuất (chỉ xóa phiên hiện tại trên Redis, giữ nguyên thiết bị khác). */

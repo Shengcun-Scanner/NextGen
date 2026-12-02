@@ -5,6 +5,7 @@ import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.security.TokenRedisService;
+import com.wedbackendservice.nextgen.core.util.DateTimeUtil;
 import com.wedbackendservice.nextgen.module.inventory.entity.Inventory;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryRepository;
 import com.wedbackendservice.nextgen.module.inventory.repository.InventoryTransactionRepository;
@@ -341,13 +342,52 @@ public class ProductsService {
               variantPredicates.add(cb.equal(variantRoot.get("status"), "ACTIVE"));
             }
 
-            if (effectiveMinPrice != null) {
+            if (effectiveMinPrice != null || effectiveMaxPrice != null) {
+              LocalDateTime now = LocalDateTime.now();
+              List<Predicate> regularPricePreds = new ArrayList<>();
+              List<Predicate> promoPricePreds = new ArrayList<>();
+
+              Subquery<Long> promoSubquery = query.subquery(Long.class);
+              var pvRoot = promoSubquery.from(PromotionVariant.class);
+              var promoJoin = pvRoot.join("promotion");
+              promoPricePreds.add(
+                  cb.equal(pvRoot.get("variant").get("variantId"), variantRoot.get("variantId")));
+              promoPricePreds.add(cb.isTrue(promoJoin.get("isActive")));
+              promoPricePreds.add(
+                  cb.or(
+                      cb.isNull(promoJoin.get("status")),
+                      cb.not(cb.upper(promoJoin.get("status")).in("PAUSED", "ENDED"))));
+              promoPricePreds.add(
+                  cb.or(
+                      cb.isNull(promoJoin.get("startDate")),
+                      cb.lessThanOrEqualTo(promoJoin.get("startDate"), now)));
+              promoPricePreds.add(
+                  cb.or(
+                      cb.isNull(promoJoin.get("endDate")),
+                      cb.greaterThanOrEqualTo(promoJoin.get("endDate"), now)));
+              promoPricePreds.add(cb.isNotNull(pvRoot.get("promotionalPrice")));
+
+              if (effectiveMinPrice != null) {
+                regularPricePreds.add(
+                    cb.greaterThanOrEqualTo(variantRoot.get("price"), effectiveMinPrice));
+                promoPricePreds.add(
+                    cb.greaterThanOrEqualTo(pvRoot.get("promotionalPrice"), effectiveMinPrice));
+              }
+              if (effectiveMaxPrice != null) {
+                regularPricePreds.add(
+                    cb.lessThanOrEqualTo(variantRoot.get("price"), effectiveMaxPrice));
+                promoPricePreds.add(
+                    cb.lessThanOrEqualTo(pvRoot.get("promotionalPrice"), effectiveMaxPrice));
+              }
+
+              promoSubquery
+                  .select(pvRoot.get("promoVariantId"))
+                  .where(promoPricePreds.toArray(new Predicate[0]));
+
               variantPredicates.add(
-                  cb.greaterThanOrEqualTo(variantRoot.get("price"), effectiveMinPrice));
-            }
-            if (effectiveMaxPrice != null) {
-              variantPredicates.add(
-                  cb.lessThanOrEqualTo(variantRoot.get("price"), effectiveMaxPrice));
+                  cb.or(
+                      cb.and(regularPricePreds.toArray(new Predicate[0])),
+                      cb.exists(promoSubquery)));
             }
             if (effectiveRam != null) {
               variantPredicates.add(cb.equal(variantRoot.get("ramGb"), effectiveRam));
@@ -723,6 +763,7 @@ public class ProductsService {
           // pick variant with highest discount or lowest promotional price
           PromotionVariant bestPv =
               list.stream()
+                  .filter(pv -> pv.getPromotionalPrice() != null)
                   .min(Comparator.comparing(PromotionVariant::getPromotionalPrice))
                   .orElse(list.get(0));
 
@@ -778,8 +819,7 @@ public class ProductsService {
                           ? ProductFeaturedResponse.PromotionSummary.builder()
                               .promotionId(promo.getPromotionId())
                               .name(promo.getPromotionName())
-                              .endAt(
-                                  promo.getEndDate() != null ? promo.getEndDate().toString() : null)
+                              .endAt(DateTimeUtil.formatIsoInstant(promo.getEndDate()))
                               .build()
                           : null)
                   .inStock(inStock)
@@ -836,25 +876,21 @@ public class ProductsService {
     Map<Long, List<ProductVariant>> variantsByProduct =
         allVariants.stream().collect(Collectors.groupingBy(v -> v.getProduct().getProductId()));
 
-    List<Long> firstVariantIds =
-        products.stream()
-            .map(p -> variantsByProduct.getOrDefault(p.getProductId(), List.of()))
-            .filter(vars -> !vars.isEmpty())
-            .map(vars -> vars.get(0).getVariantId())
-            .toList();
+    List<Long> allVariantIds =
+        allVariants.stream().map(ProductVariant::getVariantId).distinct().toList();
 
     Map<Long, List<PromotionVariant>> promosByVariant =
-        firstVariantIds.isEmpty()
+        allVariantIds.isEmpty()
             ? Map.of()
             : promotionVariantRepository
-                .findActivePromotionsForVariantIds(firstVariantIds, now)
+                .findActivePromotionsForVariantIds(allVariantIds, now)
                 .stream()
                 .collect(Collectors.groupingBy(pv -> pv.getVariant().getVariantId()));
 
     Map<Long, Inventory> inventoryMap =
-        firstVariantIds.isEmpty()
+        allVariantIds.isEmpty()
             ? Map.of()
-            : inventoryRepository.findByVariant_VariantIdIn(firstVariantIds).stream()
+            : inventoryRepository.findByVariant_VariantIdIn(allVariantIds).stream()
                 .collect(Collectors.toMap(i -> i.getVariant().getVariantId(), i -> i, (a, b) -> a));
     Map<Long, ProductRatingStat> ratingMap = getRatingStatsMap(activeProductIds);
 
@@ -863,39 +899,59 @@ public class ProductsService {
           variantsByProduct.getOrDefault(product.getProductId(), List.of());
       if (variants.isEmpty()) continue;
 
-      ProductVariant firstVariant = variants.get(0);
+      PromotionVariant bestPromo =
+          variants.stream()
+              .flatMap(v -> promosByVariant.getOrDefault(v.getVariantId(), List.of()).stream())
+              .filter(pv -> pv.getPromotionalPrice() != null)
+              .min(Comparator.comparing(PromotionVariant::getPromotionalPrice))
+              .orElse(null);
+
+      ProductVariant displayVariant =
+          bestPromo != null && bestPromo.getVariant() != null
+              ? bestPromo.getVariant()
+              : variants.get(0);
       BigDecimal originalPrice =
-          firstVariant.getPrice() != null ? firstVariant.getPrice() : product.getBasePrice();
-      BigDecimal salePrice = originalPrice;
-      Integer discountPercent = 0;
+          displayVariant.getCompareAtPrice() != null
+                  && displayVariant.getCompareAtPrice().compareTo(BigDecimal.ZERO) > 0
+              ? displayVariant.getCompareAtPrice()
+              : (displayVariant.getPrice() != null
+                  ? displayVariant.getPrice()
+                  : product.getBasePrice());
+      BigDecimal salePrice =
+          bestPromo != null
+              ? bestPromo.getPromotionalPrice()
+              : (displayVariant.getPrice() != null ? displayVariant.getPrice() : originalPrice);
+      int discountPercent = 0;
       ProductFeaturedResponse.PromotionSummary promoSummary = null;
 
-      List<PromotionVariant> activePromos =
-          promosByVariant.getOrDefault(firstVariant.getVariantId(), List.of());
-      if (!activePromos.isEmpty()) {
-        PromotionVariant best = activePromos.get(0);
-        salePrice = best.getPromotionalPrice();
-        if (originalPrice != null && originalPrice.compareTo(BigDecimal.ZERO) > 0) {
-          discountPercent =
-              originalPrice
-                  .subtract(salePrice)
-                  .multiply(BigDecimal.valueOf(100))
-                  .divide(originalPrice, 0, RoundingMode.HALF_UP)
-                  .intValue();
-        }
-        Promotion p = best.getPromotion();
-        if (p != null) {
-          promoSummary =
-              ProductFeaturedResponse.PromotionSummary.builder()
-                  .promotionId(p.getPromotionId())
-                  .name(p.getPromotionName())
-                  .endAt(p.getEndDate() != null ? p.getEndDate().toString() : null)
-                  .build();
-        }
+      if (originalPrice != null
+          && originalPrice.compareTo(BigDecimal.ZERO) > 0
+          && salePrice != null
+          && salePrice.compareTo(originalPrice) < 0) {
+        discountPercent =
+            originalPrice
+                .subtract(salePrice)
+                .multiply(BigDecimal.valueOf(100))
+                .divide(originalPrice, 0, RoundingMode.HALF_UP)
+                .intValue();
+      }
+      if (bestPromo != null && bestPromo.getPromotion() != null) {
+        Promotion p = bestPromo.getPromotion();
+        promoSummary =
+            ProductFeaturedResponse.PromotionSummary.builder()
+                .promotionId(p.getPromotionId())
+                .name(p.getPromotionName())
+                .endAt(DateTimeUtil.formatIsoInstant(p.getEndDate()))
+                .build();
       }
 
-      Inventory inv = inventoryMap.get(firstVariant.getVariantId());
-      boolean inStock = inv != null && inv.getAvailableQty() > 0;
+      boolean inStock =
+          variants.stream()
+              .anyMatch(
+                  v -> {
+                    Inventory inv = inventoryMap.get(v.getVariantId());
+                    return inv != null && inv.getAvailableQty() > 0;
+                  });
 
       result.add(
           ProductFeaturedResponse.builder()
@@ -995,9 +1051,32 @@ public class ProductsService {
             .collect(
                 Collectors.toMap(inv -> inv.getVariant().getVariantId(), inv -> inv, (a, b) -> a));
 
+    Map<Long, BigDecimal> promoPriceByVariantId =
+        variantIds.isEmpty()
+            ? Map.of()
+            : promotionVariantRepository
+                .findActivePromotionsForVariantIds(variantIds, LocalDateTime.now())
+                .stream()
+                .filter(pv -> pv.getVariant() != null && pv.getPromotionalPrice() != null)
+                .collect(
+                    Collectors.toMap(
+                        pv -> pv.getVariant().getVariantId(),
+                        PromotionVariant::getPromotionalPrice,
+                        BigDecimal::min));
+
     List<ProductDetailResponse.VariantDetailResponse> variantResponses =
         variants.stream()
-            .map(v -> productVariantMapper.toVariantDetailResponse(v, invMap.get(v.getVariantId())))
+            .map(
+                v -> {
+                  ProductDetailResponse.VariantDetailResponse dto =
+                      productVariantMapper.toVariantDetailResponse(v, invMap.get(v.getVariantId()));
+                  BigDecimal promoPrice = promoPriceByVariantId.get(v.getVariantId());
+                  if (promoPrice != null) {
+                    dto.setSalePrice(promoPrice);
+                    dto.setPrice(promoPrice);
+                  }
+                  return dto;
+                })
             .toList();
 
     ProductRatingStat ratingStat =

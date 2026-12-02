@@ -5,6 +5,7 @@ import com.wedbackendservice.nextgen.core.exception.AppException;
 import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.core.security.SecurityHelper;
 import com.wedbackendservice.nextgen.core.security.TokenRedisService;
+import com.wedbackendservice.nextgen.core.util.ClientIpHelper;
 import com.wedbackendservice.nextgen.module.notification.repository.AuditLogRepository;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.ProfileResendOtpRequest;
 import com.wedbackendservice.nextgen.module.user.dto.client.request.ProfileUpdateConfirmRequest;
@@ -30,6 +31,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -103,6 +105,9 @@ public class UsersService {
           "Email '" + newEmail + "' đã được sử dụng bởi một tài khoản khác!");
     }
 
+    String clientIp = ClientIpHelper.getClientIp();
+    assertOtpSendingAllowed(clientIp, newEmail);
+
     String otpCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
     String otpSessionToken =
         "otp_profile_" + UUID.randomUUID().toString().replace("-", "").substring(0, 16);
@@ -122,6 +127,7 @@ public class UsersService {
 
     tokenRedisService.saveProfileUpdateSession(
         otpSessionToken, sessionData, PROFILE_UPDATE_TTL_SECONDS);
+    recordOtpSendAttempt(clientIp, newEmail);
     otpNotificationService.sendOtp(OtpChannel.EMAIL, newEmail, otpCode);
     log.info("Sent profile update OTP to email {} of user {}", newEmail, user.getUserId());
 
@@ -219,6 +225,9 @@ public class UsersService {
           "Vui lòng chờ " + remainingSeconds + " giây nữa trước khi bấm gửi lại mã!");
     }
 
+    String clientIp = ClientIpHelper.getClientIp();
+    assertOtpSendingAllowed(clientIp, session.getEmail());
+
     String newOtpCode = String.format("%06d", SECURE_RANDOM.nextInt(1_000_000));
     session.setOtpCode(passwordEncoder.encode(newOtpCode));
     session.setLastSentAt(now);
@@ -226,6 +235,7 @@ public class UsersService {
 
     tokenRedisService.saveProfileUpdateSession(
         request.getOtpSessionToken(), session, PROFILE_UPDATE_TTL_SECONDS);
+    recordOtpSendAttempt(clientIp, session.getEmail());
     otpNotificationService.sendOtp(OtpChannel.EMAIL, session.getEmail(), newOtpCode);
     log.info("Resent profile update OTP to email of user {}", user.getUserId());
 
@@ -356,7 +366,27 @@ public class UsersService {
     return DeleteAddressResponse.builder().deletedAddressId(addressId).build();
   }
 
-  private static String normalizePhone(String phone) {
+  private void assertOtpSendingAllowed(String clientIp, String target) {
+    if (tokenRedisService.isOtpSendingBlockedForIp(clientIp)) {
+      log.warn("IP [{}] bị chặn gửi OTP cập nhật hồ sơ do vượt quá giới hạn", clientIp);
+      throw new AppException(
+          ErrorCode.OTP_SEND_LIMIT_EXCEEDED,
+          "Địa chỉ IP của bạn đã gửi yêu cầu OTP quá số lần cho phép. Vui lòng thử lại sau 15 phút.");
+    }
+    if (tokenRedisService.isOtpSendingBlockedForTarget(target)) {
+      log.warn("Target [{}] bị chặn gửi OTP cập nhật hồ sơ do vượt quá giới hạn", target);
+      throw new AppException(
+          ErrorCode.OTP_SEND_LIMIT_EXCEEDED,
+          "Email này đã yêu cầu gửi mã OTP quá số lần cho phép. Vui lòng thử lại sau 15 phút.");
+    }
+  }
+
+  private void recordOtpSendAttempt(String clientIp, String target) {
+    tokenRedisService.recordOtpSendAttemptForIp(clientIp);
+    tokenRedisService.recordOtpSendAttemptForTarget(target);
+  }
+
+  public static String normalizePhone(String phone) {
     if (phone == null) {
       return "";
     }
@@ -365,6 +395,18 @@ public class UsersService {
       return "0" + trimmed.substring(3);
     }
     return trimmed;
+  }
+
+  public static String normalizeEmail(String email) {
+    return email == null ? "" : email.trim().toLowerCase(Locale.ROOT);
+  }
+
+  public static String normalizeIdentity(String identity) {
+    if (identity == null) {
+      return "";
+    }
+    String trimmed = identity.trim();
+    return trimmed.contains("@") ? normalizeEmail(trimmed) : normalizePhone(trimmed);
   }
 
   private String maskEmail(String email) {

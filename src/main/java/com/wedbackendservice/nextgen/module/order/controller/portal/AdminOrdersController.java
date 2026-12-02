@@ -9,7 +9,9 @@ import com.wedbackendservice.nextgen.module.order.dto.portal.response.ConfirmOrd
 import com.wedbackendservice.nextgen.module.order.dto.portal.response.PackExportOrderResponse;
 import com.wedbackendservice.nextgen.module.order.service.OrdersService;
 import jakarta.validation.Valid;
+import java.time.LocalDate;
 import lombok.RequiredArgsConstructor;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
@@ -27,10 +29,16 @@ public class AdminOrdersController {
       @RequestParam(defaultValue = "1") int page,
       @RequestParam(defaultValue = "10") int size,
       @RequestParam(required = false, defaultValue = "ALL") String status,
-      @RequestParam(required = false, defaultValue = "ALL") String paymentStatus) {
+      @RequestParam(required = false, defaultValue = "ALL") String paymentStatus,
+      @RequestParam(required = false) String search,
+      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+          LocalDate fromDate,
+      @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE)
+          LocalDate toDate) {
     return ApiResponse.ok(
         "Lấy danh sách đơn hàng quản trị thành công",
-        ordersService.getAdminOrders(page, size, status, paymentStatus));
+        ordersService.getAdminOrders(
+            page, size, status, paymentStatus, search, fromDate, toDate));
   }
 
   /** API 8.6:— Xác nhận đơn & Tự động tạo Vận đơn (STAFF / ADMIN) */

@@ -327,6 +327,9 @@ public class OrderInventoryPaymentBusinessTest {
               Long id = i.getArgument(0);
               return Optional.of(Order.builder().orderId(id).user(customer).build());
             });
+    lenient()
+        .when(orderRepository.findByIdForUpdate(anyLong()))
+        .thenAnswer(i -> orderRepository.findById(i.getArgument(0)));
   }
 
   // =========================================================================

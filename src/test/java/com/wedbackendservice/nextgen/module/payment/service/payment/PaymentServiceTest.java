@@ -98,6 +98,7 @@ class PaymentServiceTest {
     when(securityHelper.authenticateAdmin()).thenReturn(adminUser);
     when(paymentRepository.findByTransactionRef("PAY-TEST-001"))
         .thenReturn(Optional.of(samplePayment));
+    when(orderRepository.findByIdForUpdate(10L)).thenReturn(Optional.of(sampleOrder));
     when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
     when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -284,6 +285,7 @@ class PaymentServiceTest {
 
     when(securityHelper.authenticateAdmin()).thenReturn(adminUser);
     when(paymentRepository.findByTransactionRef("PAY-CB-FAIL")).thenReturn(Optional.of(payment));
+    when(orderRepository.findByIdForUpdate(14L)).thenReturn(Optional.of(pendingPaymentOrder));
     when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
     when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
@@ -305,8 +307,116 @@ class PaymentServiceTest {
         .transition(eq(pendingPaymentOrder), eq(OrderStatus.CANCELLED), isNull(), anyString());
     verify(orderRepository).save(pendingPaymentOrder);
 
-    // Second callback on already CANCELLED order must not decrement voucher again
-    paymentService.simulateCallback(request);
+    // Second callback on already CANCELLED order must be rejected and not decrement voucher again
+    assertThatThrownBy(() -> paymentService.simulateCallback(request))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST);
     verify(voucherRepository, times(1)).decrementUsedCountAtomic(88L);
+  }
+
+  @Test
+  void simulateFailure_rejectsAlreadyPaidOrNonPendingOrder() {
+    paymentService.setPaymentDemoEnabled(true);
+    Order paidOrder =
+        Order.builder()
+            .orderId(15L)
+            .orderCode("ORD105")
+            .user(customerUser)
+            .status(OrderStatus.WAITING_CONFIRMATION.name())
+            .paymentStatus("PAID")
+            .build();
+    Payment payment =
+        Payment.builder()
+            .paymentId(204L)
+            .order(paidOrder)
+            .paymentMethod("BANK_TRANSFER")
+            .status(PaymentStatus.PENDING.name())
+            .build();
+
+    when(securityHelper.getCurrentUser()).thenReturn(customerUser);
+    when(paymentRepository.findById(204L)).thenReturn(Optional.of(payment));
+
+    assertThatThrownBy(() -> paymentService.simulateFailure(204L, "Hủy"))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST);
+    verify(inventoryService, never()).releaseStockForOrder(any(), any());
+  }
+
+  @Test
+  void createPaymentIntent_cancelsExpiredPendingPaymentAndCreatesNew() {
+    when(securityHelper.getCurrentUser()).thenReturn(customerUser);
+    Order btOrder =
+        Order.builder()
+            .orderId(16L)
+            .orderCode("ORD106")
+            .user(customerUser)
+            .status(OrderStatus.PENDING_PAYMENT.name())
+            .paymentMethod("BANK_TRANSFER")
+            .paymentStatus("UNPAID")
+            .finalAmount(BigDecimal.valueOf(300000))
+            .createdAt(java.time.LocalDateTime.now().minusMinutes(10))
+            .build();
+    Payment oldPending =
+        Payment.builder()
+            .paymentId(205L)
+            .order(btOrder)
+            .paymentMethod("BANK_TRANSFER")
+            .status(PaymentStatus.PENDING.name())
+            .createdAt(java.time.LocalDateTime.now().minusMinutes(25))
+            .build();
+
+    when(orderRepository.findById(16L)).thenReturn(Optional.of(btOrder));
+    when(bankTransferConfig.getExpireMinutes()).thenReturn(20);
+    when(bankTransferConfig.isConfigured()).thenReturn(true);
+    when(bankTransferConfig.getBankName()).thenReturn("MBBank");
+    when(bankTransferConfig.getAccountNumber()).thenReturn("123456");
+    when(bankTransferConfig.getAccountName()).thenReturn("NEXTGEN");
+    when(paymentRepository.findFirstByOrder_OrderIdOrderByCreatedAtDesc(16L))
+        .thenReturn(Optional.of(oldPending));
+    when(paymentRepository.findByOrder_OrderId(16L)).thenReturn(java.util.List.of(oldPending));
+    when(paymentRepository.save(any(Payment.class))).thenAnswer(inv -> inv.getArgument(0));
+
+    paymentService.createPaymentIntent(
+        CreatePaymentIntentRequest.builder()
+            .orderId(16L)
+            .paymentMethod(PaymentMethod.BANK_TRANSFER)
+            .build());
+
+    assertThat(oldPending.getStatus()).isEqualTo(PaymentStatus.CANCELLED.name());
+  }
+
+  @Test
+  void simulateCallback_rejectsExpiredPayment() {
+    Order order =
+        Order.builder()
+            .orderId(17L)
+            .orderCode("ORD107")
+            .status(OrderStatus.PENDING_PAYMENT.name())
+            .paymentStatus("UNPAID")
+            .build();
+    Payment expiredPayment =
+        Payment.builder()
+            .paymentId(206L)
+            .order(order)
+            .transactionRef("PAY-EXP-01")
+            .amount(BigDecimal.valueOf(100000))
+            .status(PaymentStatus.EXPIRED.name())
+            .build();
+
+    when(securityHelper.authenticateAdmin()).thenReturn(adminUser);
+    when(paymentRepository.findByTransactionRef("PAY-EXP-01"))
+        .thenReturn(Optional.of(expiredPayment));
+    when(orderRepository.findByIdForUpdate(17L)).thenReturn(Optional.of(order));
+
+    SimulateCallbackRequest request =
+        SimulateCallbackRequest.builder()
+            .transactionRef("PAY-EXP-01")
+            .amount(BigDecimal.valueOf(100000))
+            .success(true)
+            .build();
+
+    assertThatThrownBy(() -> paymentService.simulateCallback(request))
+        .isInstanceOf(AppException.class)
+        .hasFieldOrPropertyWithValue("errorCode", ErrorCode.INVALID_REQUEST);
   }
 }

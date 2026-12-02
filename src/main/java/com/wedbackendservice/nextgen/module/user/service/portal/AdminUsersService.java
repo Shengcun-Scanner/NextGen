@@ -27,6 +27,7 @@ import com.wedbackendservice.nextgen.module.user.enums.UserStatus;
 import com.wedbackendservice.nextgen.module.user.mapper.UsersMapper;
 import com.wedbackendservice.nextgen.module.user.repository.UserAddressRepository;
 import com.wedbackendservice.nextgen.module.user.repository.UserRepository;
+import com.wedbackendservice.nextgen.module.user.service.client.UsersService;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -129,7 +130,9 @@ public class AdminUsersService {
             .build();
 
     String kw =
-        (search != null && !search.isBlank()) ? "%" + search.trim().toLowerCase() + "%" : null;
+        (search != null && !search.isBlank())
+            ? "%" + escapeLike(search.trim().toLowerCase(Locale.ROOT)) + "%"
+            : null;
     Page<User> pageResult = userRepository.searchUsers(roleFilter, statusFilter, kw, pageable);
     List<User> users = pageResult.getContent();
     if (users.isEmpty()) {
@@ -325,8 +328,8 @@ public class AdminUsersService {
   @Transactional
   public CreateInternalUserResponse createInternalUser(CreateInternalUserRequest request) {
     User adminUser = securityHelper.authenticateAdmin();
-    String email = request.getEmail().trim().toLowerCase();
-    String phone = request.getPhone().trim();
+    String email = UsersService.normalizeEmail(request.getEmail());
+    String phone = UsersService.normalizePhone(request.getPhone());
     String rawPassword = request.getPassword();
 
     if (rawPassword == null || rawPassword.isBlank()) {
@@ -376,10 +379,11 @@ public class AdminUsersService {
     UserStatus oldStatus = targetUser.getStatus();
 
     if (request.getStatus() == UserStatus.LOCKED) {
-      // Chặn khóa Admin nếu là Admin duy nhất còn hoạt động
-      if (targetUser.getRole() == Role.ADMIN) {
-        long activeAdminCount = userRepository.countByRoleAndStatus(Role.ADMIN, UserStatus.ACTIVE);
-        if (activeAdminCount <= 1) {
+      // Chặn khóa Admin nếu là Admin duy nhất còn hoạt động (lock PESSIMISTIC_WRITE để tránh race condition)
+      if (targetUser.getRole() == Role.ADMIN && targetUser.getStatus() == UserStatus.ACTIVE) {
+        List<User> activeAdmins =
+            userRepository.findByRoleAndStatusForUpdate(Role.ADMIN, UserStatus.ACTIVE);
+        if (activeAdmins.size() <= 1) {
           throw new AppException(ErrorCode.CANNOT_LOCK_LAST_ADMIN);
         }
       }
@@ -435,10 +439,13 @@ public class AdminUsersService {
 
     Role oldRole = targetUser.getRole();
 
-    // Chặn hạ quyền Admin nếu là Admin duy nhất còn hoạt động
-    if (oldRole == Role.ADMIN && request.getRole() != Role.ADMIN) {
-      long activeAdminCount = userRepository.countByRoleAndStatus(Role.ADMIN, UserStatus.ACTIVE);
-      if (activeAdminCount <= 1) {
+    // Chặn hạ quyền Admin nếu là Admin duy nhất còn hoạt động (lock PESSIMISTIC_WRITE để tránh race condition)
+    if (oldRole == Role.ADMIN
+        && request.getRole() != Role.ADMIN
+        && targetUser.getStatus() == UserStatus.ACTIVE) {
+      List<User> activeAdmins =
+          userRepository.findByRoleAndStatusForUpdate(Role.ADMIN, UserStatus.ACTIVE);
+      if (activeAdmins.size() <= 1) {
         throw new AppException(ErrorCode.CANNOT_DEMOTE_LAST_ADMIN);
       }
     }

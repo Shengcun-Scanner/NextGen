@@ -1,5 +1,6 @@
 package com.wedbackendservice.nextgen.core.listener.saga;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.wedbackendservice.nextgen.core.event.saga.KafkaTopics;
@@ -36,9 +37,14 @@ public class NotificationEventListener {
   @KafkaListener(topics = KafkaTopics.ORDER_CREATED, groupId = CONSUMER_GROUP)
   @Transactional
   public void handleOrderCreated(String payload) {
+    OrderCreatedEvent event;
     try {
-      OrderCreatedEvent event = objectMapper.readValue(payload, OrderCreatedEvent.class);
-      if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
+      event = objectMapper.readValue(payload, OrderCreatedEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[NotificationEvent] Lỗi parse JSON OrderCreated: {}", e.getMessage(), e);
+      return;
+    }
+    if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
         return;
       }
 
@@ -78,18 +84,19 @@ public class NotificationEventListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), CONSUMER_GROUP, "OrderCreatedNotification", event.getOrderCode());
-    } catch (Exception e) {
-      log.error("[NotificationEvent] Lỗi gửi thông báo OrderCreated: {}", e.getMessage(), e);
-    }
   }
 
   @KafkaListener(topics = KafkaTopics.ORDER_CONFIRMED, groupId = CONSUMER_GROUP)
   @Transactional
   public void handleOrderConfirmed(String payload) {
+    Map<String, Object> data;
     try {
-      Map<String, Object> data =
-          objectMapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
-      String eventId = str(data.get("eventId"));
+      data = objectMapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
+    } catch (JsonProcessingException e) {
+      log.error("[NotificationEvent] Lỗi parse JSON OrderConfirmed: {}", e.getMessage(), e);
+      return;
+    }
+    String eventId = str(data.get("eventId"));
       if (inboxService.isAlreadyProcessed(eventId, CONSUMER_GROUP)) {
         return;
       }
@@ -118,18 +125,19 @@ public class NotificationEventListener {
       }
 
       inboxService.markAsProcessed(eventId, CONSUMER_GROUP, "OrderConfirmedNotification", orderCode);
-    } catch (Exception e) {
-      log.error("[NotificationEvent] Lỗi gửi thông báo OrderConfirmed: {}", e.getMessage(), e);
-    }
   }
 
   @KafkaListener(topics = KafkaTopics.ORDER_CANCELLED, groupId = CONSUMER_GROUP)
   @Transactional
   public void handleOrderCancelled(String payload) {
+    Map<String, Object> data;
     try {
-      Map<String, Object> data =
-          objectMapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
-      String eventId = str(data.get("eventId"));
+      data = objectMapper.readValue(payload, new TypeReference<Map<String, Object>>() {});
+    } catch (JsonProcessingException e) {
+      log.error("[NotificationEvent] Lỗi parse JSON OrderCancelled: {}", e.getMessage(), e);
+      return;
+    }
+    String eventId = str(data.get("eventId"));
       if (inboxService.isAlreadyProcessed(eventId, CONSUMER_GROUP)) {
         return;
       }
@@ -164,17 +172,19 @@ public class NotificationEventListener {
       }
 
       inboxService.markAsProcessed(eventId, CONSUMER_GROUP, "OrderCancelledNotification", orderCode);
-    } catch (Exception e) {
-      log.error("[NotificationEvent] Lỗi gửi thông báo OrderCancelled: {}", e.getMessage(), e);
-    }
   }
 
   @KafkaListener(topics = KafkaTopics.PAYMENT_EVENTS, groupId = CONSUMER_GROUP)
   @Transactional
   public void handlePaymentEvent(String payload) {
+    PaymentResultEvent event;
     try {
-      PaymentResultEvent event = objectMapper.readValue(payload, PaymentResultEvent.class);
-      if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
+      event = objectMapper.readValue(payload, PaymentResultEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[NotificationEvent] Lỗi parse JSON PaymentEvent: {}", e.getMessage(), e);
+      return;
+    }
+    if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
         return;
       }
 
@@ -204,17 +214,19 @@ public class NotificationEventListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), CONSUMER_GROUP, "PaymentEventNotification", event.getOrderCode());
-    } catch (Exception e) {
-      log.error("[NotificationEvent] Lỗi gửi thông báo PaymentEvent: {}", e.getMessage(), e);
-    }
   }
 
   @KafkaListener(topics = KafkaTopics.STOCK_RELEASED, groupId = CONSUMER_GROUP)
   @Transactional
   public void handleStockReleased(String payload) {
+    StockReleasedEvent event;
     try {
-      StockReleasedEvent event = objectMapper.readValue(payload, StockReleasedEvent.class);
-      if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
+      event = objectMapper.readValue(payload, StockReleasedEvent.class);
+    } catch (JsonProcessingException e) {
+      log.error("[NotificationEvent] Lỗi parse JSON StockReleased: {}", e.getMessage(), e);
+      return;
+    }
+    if (inboxService.isAlreadyProcessed(event.getEventId(), CONSUMER_GROUP)) {
         return;
       }
 
@@ -233,9 +245,6 @@ public class NotificationEventListener {
 
       inboxService.markAsProcessed(
           event.getEventId(), CONSUMER_GROUP, "StockReleasedNotification", event.getOrderCode());
-    } catch (Exception e) {
-      log.error("[NotificationEvent] Lỗi gửi thông báo StockReleased: {}", e.getMessage(), e);
-    }
   }
 
   private Long toLong(Object val) {

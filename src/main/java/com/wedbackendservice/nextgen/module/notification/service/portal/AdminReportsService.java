@@ -17,6 +17,9 @@ import com.wedbackendservice.nextgen.module.product.entity.ProductVariant;
 import com.wedbackendservice.nextgen.module.product.repository.CategoryRepository;
 import com.wedbackendservice.nextgen.module.product.repository.ProductRepository;
 import com.wedbackendservice.nextgen.module.product.repository.ProductVariantRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
+import jakarta.persistence.TypedQuery;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.DayOfWeek;
@@ -48,6 +51,9 @@ public class AdminReportsService {
 
   @Autowired(required = false)
   private CategoryRepository categoryRepository;
+
+  @PersistenceContext
+  private EntityManager entityManager;
 
   private BigDecimal toBigDecimal(Object val) {
     if (val instanceof BigDecimal bd) return bd;
@@ -391,11 +397,12 @@ public class AdminReportsService {
     }
 
     // 2. Quét các bản ghi tồn kho có hàng thực tế vật lý (onHandQty > 0)
-    List<Inventory> allInventories = inventoryRepository.findWithStockPositive();
     Set<Long> allowedCategoryIds =
         categoryId != null && categoryRepository != null
             ? new HashSet<>(resolveDescendantCategoryIds(categoryId))
             : null;
+    List<Inventory> allInventories =
+        queryInventoriesWithStockPositive(allowedCategoryIds, categoryId, keyword);
     List<SlowMovingItemResponse> slowItems = new ArrayList<>();
     LocalDateTime now = LocalDateTime.now();
 
@@ -425,9 +432,6 @@ public class AdminReportsService {
               ? variant.getCreatedAt()
               : (inv.getUpdatedAt() != null ? inv.getUpdatedAt() : now.minusDays(45));
       int daysInStock = (int) Math.max(1, Duration.between(createdAt, now).toDays());
-      if (daysInStock < 30 && unitsSold == 0) {
-        daysInStock = onHand > 15 ? 75 : 45; // Mô phỏng kỳ luân chuyển tối thiểu
-      }
 
       // Tiêu chuẩn hàng bán chậm: bán <= thresholdSold hoặc ngày tồn kho >= thresholdDays
       boolean isSlow =
@@ -527,6 +531,37 @@ public class AdminReportsService {
         .totalSlowCapital(totalCapital)
         .totalSlowStock(totalStock)
         .build();
+  }
+
+  private List<Inventory> queryInventoriesWithStockPositive(
+      Set<Long> allowedCategoryIds, Long categoryId, String keyword) {
+    if (entityManager == null) {
+      return inventoryRepository.findWithStockPositive();
+    }
+    StringBuilder jpql =
+        new StringBuilder(
+            "SELECT i FROM Inventory i "
+                + "JOIN FETCH i.variant v "
+                + "LEFT JOIN FETCH v.product p "
+                + "WHERE i.quantity > 0");
+    if (allowedCategoryIds != null && !allowedCategoryIds.isEmpty()) {
+      jpql.append(" AND p.category.categoryId IN :categoryIds");
+    } else if (categoryId != null) {
+      jpql.append(" AND p.category.categoryId = :singleCategoryId");
+    }
+    if (StringUtils.hasText(keyword)) {
+      jpql.append(" AND (LOWER(p.productName) LIKE :kw OR LOWER(v.sku) LIKE :kw)");
+    }
+    TypedQuery<Inventory> query = entityManager.createQuery(jpql.toString(), Inventory.class);
+    if (allowedCategoryIds != null && !allowedCategoryIds.isEmpty()) {
+      query.setParameter("categoryIds", allowedCategoryIds);
+    } else if (categoryId != null) {
+      query.setParameter("singleCategoryId", categoryId);
+    }
+    if (StringUtils.hasText(keyword)) {
+      query.setParameter("kw", "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%");
+    }
+    return query.getResultList();
   }
 
   // =========================================================================

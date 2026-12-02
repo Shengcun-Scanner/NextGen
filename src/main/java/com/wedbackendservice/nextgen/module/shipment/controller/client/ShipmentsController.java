@@ -15,8 +15,10 @@ public class ShipmentsController {
 
   /** API 9.1: Khách hàng tra cứu hành trình vận chuyển (Public) */
   @GetMapping("/track/{trackingCode}")
-  public ApiResponse<ShipmentTrackResponse> trackShipment(@PathVariable String trackingCode) {
+  public ApiResponse<ShipmentTrackResponse> trackShipment(
+      @PathVariable String trackingCode, @RequestParam(required = false) String phone) {
     return ApiResponse.ok(
-        "Tra cứu thông tin vận đơn thành công", shipmentsService.trackShipment(trackingCode));
+        "Tra cứu thông tin vận đơn thành công",
+        shipmentsService.trackShipment(trackingCode, phone));
   }
 }

@@ -1,5 +1,7 @@
 package com.wedbackendservice.nextgen.module.order.adapter.out.persistence;
 
+import com.wedbackendservice.nextgen.core.exception.AppException;
+import com.wedbackendservice.nextgen.core.exception.ErrorCode;
 import com.wedbackendservice.nextgen.module.order.port.out.shipment.CreateShipmentCommand;
 import com.wedbackendservice.nextgen.module.order.port.out.shipment.ShipmentInfoDto;
 import com.wedbackendservice.nextgen.module.order.port.out.shipment.ShipmentPort;
@@ -60,7 +62,11 @@ public class ShipmentPersistenceAdapter implements ShipmentPort {
     Shipment shipment =
         shipmentRepository
             .findFirstByOrder_OrderId(orderId)
-            .orElseGet(() -> Shipment.builder().build());
+            .orElseThrow(
+                () ->
+                    new AppException(
+                        ErrorCode.SHIPMENT_NOT_FOUND,
+                        "Không tìm thấy vận đơn cho đơn hàng #" + orderId));
     shipment.setShippingStatus(ShipmentStatus.IN_TRANSIT.name());
     shipment.setShippedAt(shippedAt);
     if (assignedShipper != null) {

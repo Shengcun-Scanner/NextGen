@@ -24,6 +24,7 @@ public class PaymentLedgerSummaryResponse {
   long refundedTransactions;
   BigDecimal totalCollected;
   BigDecimal totalPending;
+  BigDecimal totalRefundPending;
   BigDecimal totalRefunded;
   Map<String, BigDecimal> collectedByMethod;
 }

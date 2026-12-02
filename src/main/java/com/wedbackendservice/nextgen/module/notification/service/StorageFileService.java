@@ -178,28 +178,13 @@ public class StorageFileService {
     int expirySeconds = Math.max(60, minioProperties.getPresignedUploadExpiryMinutes() * 60);
     long now = System.currentTimeMillis();
     long expiresAt = now + expirySeconds * 1000L;
+    long maxBytes = minioProperties.getMaxFileSizeBytes();
+
+    validateFileItems(files, ALLOWED_MIME_TYPES, maxBytes, "Chỉ chấp nhận JPEG, PNG, WEBP, GIF.");
 
     List<PresignedUploadItemResponse> responses = new ArrayList<>(files.size());
     for (PresignedUploadRequest.FileItem file : files) {
       String contentType = normalizeMimeType(file.getContentType());
-      if (!ALLOWED_MIME_TYPES.contains(contentType)) {
-        throw new AppException(
-            ErrorCode.STORAGE_INVALID_FILE,
-            "Định dạng ảnh không hợp lệ ("
-                + file.getContentType()
-                + "). Chỉ chấp nhận JPEG, PNG, WEBP, GIF.");
-      }
-
-      long maxBytes = minioProperties.getMaxFileSizeBytes();
-      if (file.getFileSize() == null || file.getFileSize() <= 0 || file.getFileSize() > maxBytes) {
-        throw new AppException(
-            ErrorCode.STORAGE_FILE_TOO_LARGE,
-            "Kích thước tệp '"
-                + file.getFileName()
-                + "' vượt quá giới hạn "
-                + (maxBytes / (1024 * 1024))
-                + "MB.");
-      }
 
       String uploadId = UUID.randomUUID().toString();
       String safeFileName = sanitizeFileName(file.getFileName(), contentType);
@@ -394,6 +379,8 @@ public class StorageFileService {
 
       // Nhánh 2: Có productId (Lưu ProductImage)
       if (session.getProductId() != null) {
+        String persistedUrl =
+            (canonicalUrl != null && !canonicalUrl.isBlank()) ? canonicalUrl : fileUrl;
         boolean isPrimary = Boolean.TRUE.equals(request.getIsPrimary());
         ProductImage savedImage =
             executeInTransaction(
@@ -424,7 +411,7 @@ public class StorageFileService {
                       productImageRepository.save(
                           ProductImage.builder()
                               .product(product)
-                              .imageUrl(fileUrl)
+                              .imageUrl(persistedUrl)
                               .bucket(session.getBucket())
                               .objectKey(session.getObjectKey())
                               .originalFileName(session.getOriginalFileName())
@@ -438,7 +425,7 @@ public class StorageFileService {
                   if (isPrimary
                       || product.getThumbnailUrl() == null
                       || product.getThumbnailUrl().isBlank()) {
-                    product.setThumbnailUrl(fileUrl);
+                    product.setThumbnailUrl(persistedUrl);
                     productRepository.save(product);
                   }
                   return persistedImage;
@@ -529,25 +516,11 @@ public class StorageFileService {
     String keyPrefix =
         isReturn ? "returns/users/" + currentUser.getUserId() + "/" : "users/" + currentUser.getUserId() + "/";
 
+    validateFileItems(files, REVIEW_MIME_TYPES, maxBytes, "Chỉ nhận JPEG, PNG, WEBP, GIF.");
+
     List<PresignedUploadItemResponse> responses = new ArrayList<>(files.size());
     for (PresignedUploadRequest.FileItem file : files) {
       String contentType = normalizeMimeType(file.getContentType());
-      if (!REVIEW_MIME_TYPES.contains(contentType)) {
-        throw new AppException(
-            ErrorCode.STORAGE_INVALID_FILE,
-            "Định dạng ảnh không hợp lệ ("
-                + file.getContentType()
-                + "). Chỉ nhận JPEG, PNG, WEBP, GIF.");
-      }
-      if (file.getFileSize() == null || file.getFileSize() <= 0 || file.getFileSize() > maxBytes) {
-        throw new AppException(
-            ErrorCode.STORAGE_FILE_TOO_LARGE,
-            "Kích thước tệp '"
-                + file.getFileName()
-                + "' vượt quá giới hạn "
-                + (maxBytes / (1024 * 1024))
-                + "MB.");
-      }
 
       String uploadId = UUID.randomUUID().toString();
       String objectKey =
@@ -592,6 +565,34 @@ public class StorageFileService {
               .build());
     }
     return responses;
+  }
+
+  private void validateFileItems(
+      List<PresignedUploadRequest.FileItem> files,
+      Set<String> allowedMimeTypes,
+      long maxBytes,
+      String mimeHint) {
+    for (PresignedUploadRequest.FileItem file : files) {
+      if (file == null || file.getFileName() == null || file.getFileName().isBlank()) {
+        throw new AppException(
+            ErrorCode.STORAGE_INVALID_FILE, "Tên tệp tải lên không được để trống.");
+      }
+      String contentType = normalizeMimeType(file.getContentType());
+      if (!allowedMimeTypes.contains(contentType)) {
+        throw new AppException(
+            ErrorCode.STORAGE_INVALID_FILE,
+            "Định dạng ảnh không hợp lệ (" + file.getContentType() + "). " + mimeHint);
+      }
+      if (file.getFileSize() == null || file.getFileSize() <= 0 || file.getFileSize() > maxBytes) {
+        throw new AppException(
+            ErrorCode.STORAGE_FILE_TOO_LARGE,
+            "Kích thước tệp '"
+                + file.getFileName()
+                + "' vượt quá giới hạn "
+                + (maxBytes / (1024 * 1024))
+                + "MB.");
+      }
+    }
   }
 
   public String reserveInputBrandLogo(String logoUploadId, String oldLogoUrl) {

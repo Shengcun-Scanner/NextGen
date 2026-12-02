@@ -46,7 +46,7 @@ public class VoucherPersistenceAdapter implements VoucherPort {
           ErrorCode.ERR_VOUCHER_EXPIRED,
           "Mã giảm giá '" + vCode + "' chưa đến thời gian có hiệu lực!");
     }
-    if (appliedVoucher.getEndDate() != null && now.isAfter(appliedVoucher.getEndDate())) {
+    if (appliedVoucher.getEndDate() != null && !now.isBefore(appliedVoucher.getEndDate())) {
       throw new AppException(
           ErrorCode.ERR_VOUCHER_EXPIRED, "Mã giảm giá '" + vCode + "' đã hết hạn sử dụng!");
     }

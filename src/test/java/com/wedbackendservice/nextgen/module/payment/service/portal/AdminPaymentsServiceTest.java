@@ -55,12 +55,13 @@ class AdminPaymentsServiceTest {
     verify(securityHelper).authenticateStaffOrAdmin();
     assertThat(summary.getTotalTransactions()).isEqualTo(20L);
     assertThat(summary.getSuccessTransactions()).isEqualTo(3L);
-    assertThat(summary.getPendingTransactions()).isEqualTo(7L);
+    assertThat(summary.getPendingTransactions()).isEqualTo(6L);
     assertThat(summary.getRefundedTransactions()).isEqualTo(3L);
     assertThat(summary.getFailedTransactions()).isEqualTo(3L);
 
     assertThat(summary.getTotalCollected()).isEqualByComparingTo(BigDecimal.valueOf(2_500_000));
-    assertThat(summary.getTotalPending()).isEqualByComparingTo(BigDecimal.valueOf(3_300_000));
+    assertThat(summary.getTotalPending()).isEqualByComparingTo(BigDecimal.valueOf(3_000_000));
+    assertThat(summary.getTotalRefundPending()).isEqualByComparingTo(BigDecimal.valueOf(300_000));
     assertThat(summary.getTotalRefunded()).isEqualByComparingTo(BigDecimal.valueOf(800_000));
     assertThat(summary.getCollectedByMethod())
         .containsEntry("BANK_TRANSFER", BigDecimal.valueOf(2_000_000))

@@ -94,8 +94,7 @@ class InventoriesServiceTest {
   void adjustInventory_Success() {
     when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staffUser);
     when(productVariantRepository.findById(100L)).thenReturn(Optional.of(variant));
-    when(inventoryRepository.findByVariant_VariantId(100L)).thenReturn(Optional.of(inventory));
-    when(inventoryRepository.save(any(Inventory.class))).thenAnswer(inv -> inv.getArgument(0));
+    when(inventoryRepository.findWithLockByVariantId(100L)).thenReturn(Optional.of(inventory));
     when(inventoryTransactionRepository.save(any(InventoryTransaction.class)))
         .thenAnswer(
             inv -> {
@@ -120,7 +119,8 @@ class InventoriesServiceTest {
     assertThat(res.getQuantityChange()).isEqualTo(5);
     assertThat(res.getAvailableQty()).isEqualTo(20);
 
-    verify(inventoryRepository).save(any(Inventory.class));
+    verify(inventoryRepository).setQuantityAtomic(eq(100L), eq(25), any());
+    verify(inventoryRepository, never()).save(any(Inventory.class));
     ArgumentCaptor<InventoryTransaction> txnCaptor =
         ArgumentCaptor.forClass(InventoryTransaction.class);
     verify(inventoryTransactionRepository).save(txnCaptor.capture());
@@ -140,7 +140,7 @@ class InventoriesServiceTest {
   void adjustInventory_ActualCountLessThanReserved_ThrowsException() {
     when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staffUser);
     when(productVariantRepository.findById(100L)).thenReturn(Optional.of(variant));
-    when(inventoryRepository.findByVariant_VariantId(100L)).thenReturn(Optional.of(inventory));
+    when(inventoryRepository.findWithLockByVariantId(100L)).thenReturn(Optional.of(inventory));
 
     InventoryAdjustmentRequest req =
         InventoryAdjustmentRequest.builder()
@@ -221,5 +221,21 @@ class InventoriesServiceTest {
 
     specCaptor.getValue().toPredicate(root, query, cb);
     verify(upperExpr).in("ADJUST", "ADJUSTMENT");
+  }
+
+  @Test
+  void getInventoryDetail_WhenInventoryMissing_ReturnsZeroWithoutSaving() {
+    when(securityHelper.authenticateStaffOrAdmin()).thenReturn(staffUser);
+    when(productVariantRepository.findById(100L)).thenReturn(Optional.of(variant));
+    when(inventoryRepository.findByVariant_VariantId(100L)).thenReturn(Optional.empty());
+    when(inventoryTransactionRepository.findTop5ByVariant_VariantIdOrderByTxnIdDesc(100L))
+        .thenReturn(List.of());
+
+    AdminInventoryDetailResponse res = inventoriesService.getInventoryDetail(100L);
+
+    assertThat(res.getOnHandQty()).isZero();
+    assertThat(res.getReservedQty()).isZero();
+    assertThat(res.getAvailableQty()).isZero();
+    verify(inventoryRepository, never()).save(any(Inventory.class));
   }
 }
