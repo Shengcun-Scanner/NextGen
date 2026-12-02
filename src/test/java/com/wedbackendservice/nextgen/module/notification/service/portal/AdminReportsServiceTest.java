@@ -78,14 +78,20 @@ class AdminReportsServiceTest {
         .thenReturn(
             List.<Object[]>of(new Object[] {1L, "Apple", BigDecimal.valueOf(30_000_000L), 2L}));
 
+    when(orderRepository.getCompletedOrderTotals())
+        .thenReturn(List.<Object[]>of(new Object[] {5L, BigDecimal.valueOf(50_000_000L)}));
+
     var analytics = adminReportsService.getRevenueAnalytics("DAY");
 
     assertThat(analytics.getTotalOrders()).isEqualTo(2L);
     assertThat(analytics.getTotalRevenue()).isEqualByComparingTo(BigDecimal.valueOf(30_000_000L));
+    assertThat(analytics.getAllTimeTotalOrders()).isEqualTo(5L);
+    assertThat(analytics.getAllTimeTotalRevenue())
+        .isEqualByComparingTo(BigDecimal.valueOf(50_000_000L));
     assertThat(analytics.getByCategory()).hasSize(1);
     assertThat(analytics.getByBrand()).hasSize(1);
     verify(orderRepository, never()).findCompletedOrdersForReports();
-    verify(orderRepository, never()).getCompletedOrderTotals();
+    verify(orderRepository).getCompletedOrderTotals();
   }
 
   @Test
